@@ -3,8 +3,9 @@
 // Usage:
 //   node graph.mjs --diff [base] [--fan-in <n>] [--json]
 //   node graph.mjs --owners <term> [term2 ...] [--json]
+//   node graph.mjs --impact <file> [file2 ...] [--json]
 import { readFileSync, readdirSync, existsSync, realpathSync } from 'node:fs';
-import { join, extname, posix, resolve } from 'node:path';
+import { join, extname, posix, resolve, relative } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
@@ -265,13 +266,28 @@ function canonicalCycle(nodes) {
   return [...rot, rot[0]];
 }
 
-export function moduleOf(file) {
+const PKG_MANIFESTS = ['package.json', 'Cargo.toml', 'go.mod', 'pyproject.toml'];
+
+export function moduleOf(file, root = null, cache = null) {
   const dir = posix.dirname(file);
   if (dir === '.') return '.';
-  return dir.split('/').slice(0, 2).join('/');
+  if (cache?.has(dir)) return cache.get(dir);
+  let res = null;
+  if (root) {
+    const parts = dir.split('/');
+    for (let i = parts.length; i >= 1; i--) {
+      const cand = parts.slice(0, i).join('/');
+      if (PKG_MANIFESTS.some((m) => existsSync(join(root, cand, m)))) { res = cand; break; }
+    }
+  }
+  if (!res) res = dir.split('/').slice(0, 2).join('/');
+  if (cache) cache.set(dir, res);
+  return res;
 }
 
-export function diffGraphs(baseGraph, currGraph, changedFiles, fanInThreshold = 5) {
+export function diffGraphs(baseGraph, currGraph, changedFiles, fanInThreshold = 5, root = null) {
+  const modCache = new Map();
+  const mod = (f) => moduleOf(f, root, modCache);
   const baseScc = tarjanScc(baseGraph);
   const currScc = tarjanScc(currGraph);
   const sccMembers = new Map();
@@ -303,20 +319,20 @@ export function diffGraphs(baseGraph, currGraph, changedFiles, fanInThreshold = 
   const baseModEdges = new Set();
   for (const [u, targets] of baseGraph) {
     if (isTestFile(u)) continue;
-    const mu = moduleOf(u);
+    const mu = mod(u);
     for (const v of targets) {
       if (isTestFile(v)) continue;
-      const mv = moduleOf(v);
+      const mv = mod(v);
       if (mu !== mv) baseModEdges.add(`${mu} -> ${mv}`);
     }
   }
   const newModEdgeMap = new Map();
   for (const [u, targets] of currGraph) {
     if (isTestFile(u)) continue;
-    const mu = moduleOf(u);
+    const mu = mod(u);
     for (const v of targets) {
       if (isTestFile(v)) continue;
-      const mv = moduleOf(v);
+      const mv = mod(v);
       if (mu === mv) continue;
       const key = `${mu} -> ${mv}`;
       if (baseModEdges.has(key)) continue;
@@ -418,7 +434,47 @@ export function runDiff(cwd, baseArg, fanInThreshold = 5) {
   }
 
   const changedSrc = [...changed].filter((f) => SRC_EXTS.has(extname(f)));
-  return { base: baseRef, changedCount: changedSrc.length, ...diffGraphs(baseGraph, currGraph, changedSrc, fanInThreshold) };
+  return { base: baseRef, changedCount: changedSrc.length, ...diffGraphs(baseGraph, currGraph, changedSrc, fanInThreshold, root) };
+}
+
+export function findImpact(root, rawFiles) {
+  const targets = rawFiles.map((f) => {
+    const abs = resolve(root, f);
+    const rel = toPosix(relative(root, abs));
+    if (rel.startsWith('..') || !existsSync(abs)) throw new Error(`File not found in repo: ${f}`);
+    return rel;
+  });
+  const files = scanFiles(root);
+  const graph = buildGraph(root, files);
+  const rev = new Map();
+  for (const [u, deps] of graph) {
+    if (isTestFile(u)) continue;
+    for (const v of deps) {
+      if (isTestFile(v)) continue;
+      if (!rev.has(v)) rev.set(v, []);
+      rev.get(v).push(u);
+    }
+  }
+  return targets.map((file) => {
+    const direct = [...new Set(rev.get(file) || [])].sort();
+    const directSet = new Set(direct);
+    const twoHopSet = new Set();
+    for (const d of direct) {
+      for (const d2 of rev.get(d) || []) {
+        if (d2 !== file && !directSet.has(d2)) twoHopSet.add(d2);
+      }
+    }
+    const twoHop = [...twoHopSet].sort();
+    const visited = new Set([file]);
+    const q = [...direct];
+    for (const d of direct) visited.add(d);
+    for (let i = 0; i < q.length; i++) {
+      for (const nxt of rev.get(q[i]) || []) {
+        if (!visited.has(nxt)) { visited.add(nxt); q.push(nxt); }
+      }
+    }
+    return { file, direct, twoHop, transitiveCount: visited.size - 1 };
+  });
 }
 
 export function findOwners(root, terms, limit = 15) {
@@ -512,10 +568,30 @@ function formatOwners(matches) {
   return lines.join('\n');
 }
 
+function formatImpact(entries) {
+  if (entries.every((e) => e.transitiveCount === 0)) return 'clean';
+  const lines = [];
+  for (const e of entries) {
+    if (e.transitiveCount === 0) { lines.push(`${e.file} (0 dependents)`); continue; }
+    lines.push(`${e.file} (${e.direct.length} direct, ${e.twoHop.length} 2-hop, ${e.transitiveCount} transitive)`);
+    if (e.direct.length) {
+      const shown = e.direct.slice(0, 8);
+      const more = e.direct.length > shown.length ? `, +${e.direct.length - shown.length} more` : '';
+      lines.push(`  direct: ${shown.join(', ')}${more}`);
+    }
+    if (e.twoHop.length) {
+      const shown = e.twoHop.slice(0, 6);
+      const more = e.twoHop.length > shown.length ? `, +${e.twoHop.length - shown.length} more` : '';
+      lines.push(`  2-hop: ${shown.join(', ')}${more}`);
+    }
+  }
+  return lines.join('\n');
+}
+
 function main() {
   const args = process.argv.slice(2);
   if (args.includes('--help') || args.includes('-h')) {
-    console.log('Usage:\n  node graph.mjs --diff [base] [--fan-in <n>] [--json]\n  node graph.mjs --owners <term> [term2 ...] [--json]');
+    console.log('Usage:\n  node graph.mjs --diff [base] [--fan-in <n>] [--json]\n  node graph.mjs --owners <term> [term2 ...] [--json]\n  node graph.mjs --impact <file> [file2 ...] [--json]');
     process.exit(0);
   }
   let mode = null, baseArg = null, json = false, fanIn = 5, cwd = process.cwd();
@@ -527,10 +603,11 @@ function main() {
     else if (a === '--cwd') { cwd = resolve(args[++i] || ''); }
     else if (a === '--diff') { mode = 'diff'; if (args[i + 1] && !args[i + 1].startsWith('-')) baseArg = args[++i]; }
     else if (a === '--owners') { mode = 'owners'; while (args[i + 1] && !args[i + 1].startsWith('-')) terms.push(args[++i]); }
+    else if (a === '--impact') { mode = 'impact'; while (args[i + 1] && !args[i + 1].startsWith('-')) terms.push(args[++i]); }
     else { console.error(`Unknown argument: ${a}`); process.exit(1); }
   }
-  if (!mode || (mode === 'owners' && !terms.length)) {
-    console.error('Specify --diff [base] or --owners <term> [term2 ...]');
+  if (!mode || ((mode === 'owners' || mode === 'impact') && !terms.length)) {
+    console.error('Specify --diff [base], --owners <term> [term2 ...], or --impact <file> [file2 ...]');
     process.exit(1);
   }
   try {
@@ -540,8 +617,13 @@ function main() {
     } else {
       let root = cwd;
       try { root = git(cwd, ['rev-parse', '--show-toplevel']).trim(); } catch {}
-      const matches = findOwners(root, terms);
-      console.log(json ? JSON.stringify(matches, null, 2) : formatOwners(matches));
+      if (mode === 'owners') {
+        const matches = findOwners(root, terms);
+        console.log(json ? JSON.stringify(matches, null, 2) : formatOwners(matches));
+      } else {
+        const entries = findImpact(root, terms);
+        console.log(json ? JSON.stringify(entries, null, 2) : formatImpact(entries));
+      }
     }
   } catch (err) {
     console.error(err.stderr ? err.stderr.toString().trim() : err.message);

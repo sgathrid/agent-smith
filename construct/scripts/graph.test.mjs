@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { buildGraph, diffGraphs, findOwners, runDiff } from './graph.mjs';
+import { buildGraph, diffGraphs, findImpact, findOwners, moduleOf, runDiff } from './graph.mjs';
 
 const GRAPH_BIN = join(dirname(fileURLToPath(import.meta.url)), 'graph.mjs');
 
@@ -272,6 +272,55 @@ describe('multi-language import parsing', () => {
       const g = buildGraph(dir, Object.keys(files));
       assert.deepEqual([...g.get('src/lib.rs')].sort(), ['src/auth.rs', 'src/net/mod.rs']);
       assert.deepEqual([...g.get('src/auth.rs')], ['src/net/client.rs']);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('graph.mjs --impact and package-root grouping', () => {
+  it('computes direct, 2-hop, and transitive non-test dependents and returns clean for leaves', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'construct-impact-'));
+    try {
+      writeFiles(dir, {
+        'src/core.ts': 'export const core = 1;\n',
+        'src/mid.ts': "import { core } from './core';\nexport const mid = core;\n",
+        'src/top.ts': "import { mid } from './mid';\nexport const top = mid;\n",
+        'src/app.ts': "import { top } from './top';\nexport const app = top;\n",
+        'src/core.test.ts': "import { core } from './core';\nexport const t = core;\n",
+      });
+      const [res] = findImpact(dir, ['src/core.ts']);
+      assert.deepEqual(res.direct, ['src/mid.ts']);
+      assert.deepEqual(res.twoHop, ['src/top.ts']);
+      assert.equal(res.transitiveCount, 3);
+
+      const leafOut = execFileSync(process.execPath, [GRAPH_BIN, '--impact', 'src/app.ts'], { cwd: dir, encoding: 'utf8' }).trim();
+      assert.equal(leafOut, 'clean');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('groups deep monorepo subtrees by nearest package manifest below repo root', () => {
+    const dir = makeTempRepo({
+      'package.json': '{"name":"root"}\n',
+      'the-codes/surfaces/channel/package.json': '{"name":"channel"}\n',
+      'the-codes/surfaces/mod/package.json': '{"name":"mod"}\n',
+      'the-codes/surfaces/channel/src/a.ts': 'export const a = 1;\n',
+      'the-codes/surfaces/mod/hooks/b.ts': 'export const b = 1;\n',
+      'src/plain/deep/file.ts': 'export const f = 1;\n',
+    });
+    try {
+      assert.equal(moduleOf('the-codes/surfaces/channel/src/a.ts', dir), 'the-codes/surfaces/channel');
+      assert.equal(moduleOf('the-codes/surfaces/mod/hooks/b.ts', dir), 'the-codes/surfaces/mod');
+      assert.equal(moduleOf('src/plain/deep/file.ts', dir), 'src/plain');
+
+      writeFiles(dir, {
+        'the-codes/surfaces/channel/src/a.ts': "import { b } from '../../mod/hooks/b';\nexport const a = b;\n",
+      });
+      const res = runDiff(dir, null, 5);
+      assert.equal(res.newCrossModuleEdges.length, 1);
+      assert.equal(res.newCrossModuleEdges[0].boundary, 'the-codes/surfaces/channel -> the-codes/surfaces/mod');
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
