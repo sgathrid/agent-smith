@@ -18,14 +18,7 @@ Guard against rule bloat. Avoid catch-all lints, style policing, and slow checks
 
 ## Pick the cheapest mechanism
 
-Follow `${CLAUDE_PLUGIN_ROOT}/shared/principles.md#encode`, stopping at the lightest layer that holds:
-
-1. **Architecture:** make the mistake unrepresentable or unreachable (private internals, single owner, one canonical entry point).
-2. **Types:** let the compiler reject the bad state or call.
-3. **Structural check or lint:** a fast, scoped rule or boundary check in the repo's existing toolchain, or a small script run with existing verification.
-4. **Test:** a focused invariant or contract test.
-
-Reuse the repo's existing check runner and conventions. Do not add a new linter, framework, or slow build step without asking.
+Follow the ladder in `${CLAUDE_PLUGIN_ROOT}/shared/principles.md#encode`, stopping at the lightest layer that holds. Reuse the repo's existing check runner and conventions; do not add a new linter, framework, or slow build step without asking.
 
 ## Make failures teach the fix
 
