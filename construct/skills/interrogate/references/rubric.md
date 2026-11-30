@@ -30,6 +30,10 @@ Does a test cover the new behavior, and would it fail if the behavior broke? Doe
 
 Changes to public interfaces, wire formats, config, file formats or command-line flags that break existing callers or stored data. A new path added next to an old one with no plan to move callers and delete the old one.
 
+## Performance and resources
+
+Quadratic or worse complexity on unbounded inputs, N+1 queries or redundant I/O inside loops, and avoidable allocations or copies on hot paths. Unbounded buffers, caches, retries or payloads that grow with traffic, and new eager imports or startup work that bloat bundle size or cold start. Flag only regressions on reachable, non-trivial paths, not micro-optimizations on cold code. When a profiler, benchmark or static analyzer is available, ground the finding in its output rather than guessing.
+
 ## Simplicity
 
 - Does the change delete code where it could? A restructuring that makes a branch, mode or helper disappear beats one that rearranges it.
