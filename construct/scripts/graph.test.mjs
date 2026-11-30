@@ -107,6 +107,49 @@ describe('graph.mjs --diff', () => {
     }
   });
 
+  it('excludes test files from hub counts, hub targets, and cross-module edges', () => {
+    const dir = makeTempRepo({
+      'src/core/hub.ts': 'export const hub = 1;\n',
+      'src/core/__tests__/helper.ts': 'export const h = 1;\n',
+      'src/ui/a.test.ts': "import { hub } from '../core/hub';\nexport const a = hub;\n",
+      'src/ui/b.test.ts': "import { hub } from '../core/hub';\nexport const b = hub;\n",
+      'src/ui/c.test.ts': "import { hub } from '../core/hub';\nexport const c = hub;\n",
+      'src/ui/d.test.ts': "import { hub } from '../core/hub';\nexport const d = hub;\n",
+      'src/ui/e.test.ts': "import { hub } from '../core/hub';\nexport const e = hub;\n",
+      'src/ui/view.ts': 'export const view = 1;\n',
+    });
+    try {
+      // Touch hub (5 test dependents, 0 prod) and add a test-only cross-module edge + prod cross-module edge
+      writeFiles(dir, {
+        'src/core/hub.ts': 'export const hub = 2;\n',
+        'src/ui/view.ts': "import { hub } from '../core/hub';\nexport const view = hub;\n",
+      });
+      const res = runDiff(dir, null, 5);
+      assert.equal(res.hubs.length, 0);
+      // Test edges in base must NOT mask the first real prod ui -> core boundary crossing
+      assert.equal(res.newCrossModuleEdges.length, 1);
+      assert.equal(res.newCrossModuleEdges[0].boundary, 'src/ui -> src/core');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('skips erased import type / export type edges and template literals', () => {
+    const dir = makeTempRepo({
+      'src/a.ts': "import { b } from './b';\nexport type A = string;\nexport const a = b;\n",
+      'src/b.ts': 'export const b = 1;\n',
+    });
+    try {
+      writeFiles(dir, {
+        'src/b.ts': "import type { A } from './a';\nimport { type A as A2 } from './a';\nconst s = `import { a } from './a'`;\nexport const b: A | A2 = s;\n",
+      });
+      const res = runDiff(dir, null, 5);
+      assert.equal(res.newCycles.length, 0);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('exits non-zero on invalid CLI usage', () => {
     assert.throws(() => execFileSync(process.execPath, [GRAPH_BIN, '--bogus'], { stdio: 'pipe' }));
     assert.throws(() => execFileSync(process.execPath, [GRAPH_BIN, '--owners'], { stdio: 'pipe' }));
@@ -137,14 +180,38 @@ describe('graph.mjs --owners', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('tokenizes identifiers, excludes tests, avoids mid-word noise, and weights basenames over ancestor dirs', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'construct-owners-tok-'));
+    try {
+      writeFiles(dir, {
+        'scripts/check-version.mjs': 'export function run() {}\n',
+        'src/channel/tools.ts': 'export function slimAck() {}\n',
+        'src/ui/fallback.ts': 'export const PANE_FALLBACK = 1;\nexport class ProgressTracker {}\n',
+        'src/forge/random.ts': 'export const x = 1;\n',
+        'src/other/forge.ts': 'export const y = 1;\n',
+        'src/channel/__tests__/tools.test.ts': 'export function slimAckTest() {}\n',
+      });
+      assert.equal(findOwners(dir, ['check_version'])[0].file, 'scripts/check-version.mjs');
+      assert.equal(findOwners(dir, ['checkVersion'])[0].file, 'scripts/check-version.mjs');
+
+      const ackMatches = findOwners(dir, ['ack']);
+      assert.deepEqual(ackMatches.map((m) => m.file), ['src/channel/tools.ts']);
+
+      const forgeMatches = findOwners(dir, ['forge']);
+      assert.equal(forgeMatches[0].file, 'src/other/forge.ts');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('multi-language import parsing', () => {
-  it('resolves JS/TS relative, index, TS .js->.ts, and ignores comments', () => {
+  it('resolves JS/TS relative, index, trailing-slash, TS .js->.ts, and ignores comments', () => {
     const dir = mkdtempSync(join(tmpdir(), 'construct-js-'));
     try {
       const files = {
-        'src/a.ts': "// import { ghost } from './ghost';\nimport { b } from './b.js';\nimport { idx } from './sub';\n",
+        'src/a.ts': "// import { ghost } from './ghost';\nimport { b } from './b.js';\nimport { idx } from './sub/';\n",
         'src/b.ts': 'export const b = 1;\n',
         'src/sub/index.ts': 'export const idx = 2;\n',
         'src/ghost.ts': 'export const ghost = 3;\n',
@@ -157,12 +224,12 @@ describe('multi-language import parsing', () => {
     }
   });
 
-  it('resolves Python relative and package imports', () => {
+  it('resolves Python relative and absolute from-pkg-import-sub imports', () => {
     const dir = mkdtempSync(join(tmpdir(), 'construct-py-'));
     try {
       const files = {
         'app/__init__.py': '',
-        'app/main.py': 'from . import (\n  helper,\n)\nimport app.db\n',
+        'app/main.py': 'from . import (\n  helper,\n)\nfrom app import db\n',
         'app/helper.py': 'from ..app import db\n',
         'app/db.py': 'def connect(): pass\n',
       };

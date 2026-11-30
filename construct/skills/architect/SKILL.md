@@ -12,7 +12,7 @@ Settle the shape before the code. Sketch usage, types, signatures and module bou
 
 Build a real mental model of every system the new code touches: read and follow `${CLAUDE_PLUGIN_ROOT}/skills/how/SKILL.md` over them. Naming a file is not grounding; trace the flow and the owners. When the design moves ownership or layering, also read and follow `${CLAUDE_PLUGIN_ROOT}/skills/why/SKILL.md` on the current shape, so the reasons behind it become constraints instead of guesses.
 
-To quickly spot existing owners before introducing a new module or helper, you can optionally run `node "${CLAUDE_PLUGIN_ROOT}/scripts/graph.mjs" --owners <term>` (and `--diff` after implementing to check for new cycles, cross-module edges, or high fan-in hubs).
+To quickly spot existing owners before introducing a new module or helper, you can optionally run `node "${CLAUDE_PLUGIN_ROOT}/scripts/graph.mjs" --owners <term>`.
 
 Skip grounding only for greenfield work with nothing around it to integrate.
 

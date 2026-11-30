@@ -33,8 +33,27 @@ export function scanFiles(root) {
   return out.sort();
 }
 
+export function isTestFile(file) {
+  const parts = file.split('/');
+  if (parts.some((p) => p === '__tests__' || p === 'tests' || p === 'testing' || p === '__mocks__')) return true;
+  const base = parts[parts.length - 1];
+  return /\.(?:test|spec|node-test)\.[^.]+$/.test(base)
+    || /_test\.go$/.test(base)
+    || /^test_.*\.py$/.test(base)
+    || /_test\.py$/.test(base);
+}
+
+function tokenize(str) {
+  return str
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter(Boolean);
+}
+
 function stripCComments(src) {
-  return src.replace(/(["'`])(?:\\.|(?!\1)[^\\])*\1|\/\/[^\n]*|\/\*[\s\S]*?\*\//g, (m, q) => (q ? m : ' '));
+  return src.replace(/(["'`])(?:\\.|(?!\1)[^\\])*\1|\/\/[^\n]*|\/\*[\s\S]*?\*\//g, (m, q) => (q === '`' ? '``' : q ? m : ' '));
 }
 
 function readGoModule(root) {
@@ -52,11 +71,18 @@ export function extractImports(file, src, ctx) {
 
   if (JS_SET.has(ext)) {
     const clean = stripCComments(src);
-    const re = /(?:import|export)\s+(?:[^'";]*?\s+from\s+)?['"]([^'"]+)['"]|(?:require|import)\s*\(\s*['"]([^'"]+)['"]\s*\)/g;
+    const re = /(?:import|export)\s+(type\s+)?([^'";]*?\s+from\s+)?['"]([^'"]+)['"]|(?:require|import)\s*\(\s*['"]([^'"]+)['"]\s*\)/g;
     for (const m of clean.matchAll(re)) {
-      const spec = m[1] || m[2];
+      if (m[1]) continue;
+      const clause = m[2] || '';
+      const braces = clause.match(/^\s*\{([^}]+)\}\s+from\s+$/);
+      if (braces) {
+        const items = braces[1].split(',').map((s) => s.trim()).filter(Boolean);
+        if (items.length && items.every((s) => /^type\s+/.test(s))) continue;
+      }
+      const spec = m[3] || m[4];
       if (!spec || !spec.startsWith('.')) continue;
-      const base = posix.normalize(dir === '.' ? spec : `${dir}/${spec}`);
+      const base = posix.normalize(dir === '.' ? spec : `${dir}/${spec}`).replace(/\/+$/, '');
       if (ctx.files.has(base)) { add(base); continue; }
       const specExt = posix.extname(base);
       if (JS_TO_TS[specExt]) {
@@ -71,25 +97,34 @@ export function extractImports(file, src, ctx) {
     }
   } else if (ext === '.py') {
     const clean = src.replace(/#[^\n]*/g, '');
+    const resolvePyFrom = (base, namesStr, prefixes) => {
+      const imported = (namesStr || '').split(',').map((s) => s.trim().split(/\s+/)[0]).filter((s) => /^\w+$/.test(s));
+      for (const pfx of prefixes) {
+        const rootBase = base ? `${pfx}${base}` : pfx.replace(/\/$/, '');
+        let matched = false, unresolved = 0;
+        for (const name of imported) {
+          const sub = rootBase ? `${rootBase}/${name}` : name;
+          if (ctx.files.has(`${sub}.py`)) { add(`${sub}.py`); matched = true; }
+          else if (ctx.files.has(`${sub}/__init__.py`)) { add(`${sub}/__init__.py`); matched = true; }
+          else unresolved++;
+        }
+        if (rootBase && ctx.files.has(`${rootBase}.py`)) { add(`${rootBase}.py`); matched = true; }
+        else if (rootBase && ctx.files.has(`${rootBase}/__init__.py`) && (unresolved > 0 || imported.length === 0)) { add(`${rootBase}/__init__.py`); matched = true; }
+        if (matched) break;
+      }
+    };
     for (const m of clean.matchAll(/^\s*from\s+(\.+)([\w.]*)\s+import\s+(?:\(([\s\S]*?)\)|([^\n]+))/gm)) {
       const dots = m[1].length;
       const mod = m[2] ? m[2].split('.') : [];
       const parts = dir === '.' ? [] : dir.split('/');
       const up = parts.slice(0, Math.max(0, parts.length - (dots - 1)));
-      const base = [...up, ...mod].join('/');
-      const imported = (m[3] || m[4] || '').split(',').map((s) => s.trim().split(/\s+/)[0]).filter((s) => /^\w+$/.test(s));
-      let unresolved = 0;
-      for (const name of imported) {
-        const sub = base ? `${base}/${name}` : name;
-        if (ctx.files.has(`${sub}.py`)) add(`${sub}.py`);
-        else if (ctx.files.has(`${sub}/__init__.py`)) add(`${sub}/__init__.py`);
-        else unresolved++;
-      }
-      if (base && ctx.files.has(`${base}.py`)) add(`${base}.py`);
-      else if (base && ctx.files.has(`${base}/__init__.py`) && (unresolved > 0 || imported.length === 0)) add(`${base}/__init__.py`);
+      resolvePyFrom([...up, ...mod].join('/'), m[3] || m[4], ['']);
     }
-    for (const m of clean.matchAll(/^\s*(?:from\s+([\w.]+)\s+import|import\s+([\w.]+))/gm)) {
-      const mod = (m[1] || m[2]).replaceAll('.', '/');
+    for (const m of clean.matchAll(/^\s*from\s+([A-Za-z_][\w.]*)\s+import\s+(?:\(([\s\S]*?)\)|([^\n]+))/gm)) {
+      resolvePyFrom(m[1].replaceAll('.', '/'), m[2] || m[3], ['', 'src/']);
+    }
+    for (const m of clean.matchAll(/^\s*import\s+([A-Za-z_][\w.]*)/gm)) {
+      const mod = m[1].replaceAll('.', '/');
       for (const pfx of ['', 'src/']) {
         if (ctx.files.has(`${pfx}${mod}.py`)) { add(`${pfx}${mod}.py`); break; }
         if (ctx.files.has(`${pfx}${mod}/__init__.py`)) { add(`${pfx}${mod}/__init__.py`); break; }
@@ -267,16 +302,20 @@ export function diffGraphs(baseGraph, currGraph, changedFiles, fanInThreshold = 
 
   const baseModEdges = new Set();
   for (const [u, targets] of baseGraph) {
+    if (isTestFile(u)) continue;
     const mu = moduleOf(u);
     for (const v of targets) {
+      if (isTestFile(v)) continue;
       const mv = moduleOf(v);
       if (mu !== mv) baseModEdges.add(`${mu} -> ${mv}`);
     }
   }
   const newModEdgeMap = new Map();
   for (const [u, targets] of currGraph) {
+    if (isTestFile(u)) continue;
     const mu = moduleOf(u);
     for (const v of targets) {
+      if (isTestFile(v)) continue;
       const mv = moduleOf(v);
       if (mu === mv) continue;
       const key = `${mu} -> ${mv}`;
@@ -291,13 +330,16 @@ export function diffGraphs(baseGraph, currGraph, changedFiles, fanInThreshold = 
 
   const dependents = new Map();
   for (const [u, targets] of currGraph) {
+    if (isTestFile(u)) continue;
     for (const v of targets) {
+      if (isTestFile(v)) continue;
       if (!dependents.has(v)) dependents.set(v, []);
       dependents.get(v).push(u);
     }
   }
   const hubs = [];
   for (const f of changedFiles) {
+    if (isTestFile(f)) continue;
     const deps = dependents.get(f);
     if (!deps || deps.length < fanInThreshold) continue;
     deps.sort();
@@ -380,13 +422,16 @@ export function runDiff(cwd, baseArg, fanInThreshold = 5) {
 }
 
 export function findOwners(root, terms, limit = 15) {
-  const needles = terms.map((t) => t.toLowerCase()).filter(Boolean);
+  const needles = [...new Set(terms.flatMap(tokenize))];
+  if (!needles.length) return [];
   const files = scanFiles(root);
   const results = [];
 
   for (const f of files) {
-    const lowerPath = f.toLowerCase();
-    const segs = lowerPath.replace(/\.[^.]+$/, '').split(/[/_.-]+/);
+    if (isTestFile(f)) continue;
+    const baseTokens = tokenize(posix.basename(f, extname(f)));
+    const dir = posix.dirname(f);
+    const dirTokens = dir === '.' ? [] : tokenize(dir);
     const src = readFileSync(join(root, f), 'utf8');
     const exports = extractExports(f, src);
 
@@ -395,26 +440,29 @@ export function findOwners(root, terms, limit = 15) {
     const matchedExports = [];
 
     for (const exp of exports) {
+      const expTokens = tokenize(exp);
       const le = exp.toLowerCase();
       let expScore = 0;
       for (const n of needles) {
-        if (le === n) { expScore += 10; matchedTerms.add(n); }
-        else if (le.startsWith(n) || le.endsWith(n)) { expScore += 6; matchedTerms.add(n); }
-        else if (le.includes(n)) { expScore += 3; matchedTerms.add(n); }
+        if (le === n) { expScore += 12; matchedTerms.add(n); }
+        else if (expTokens.includes(n)) { expScore += 8; matchedTerms.add(n); }
+        else if (expTokens.some((t) => t.startsWith(n))) { expScore += 4; matchedTerms.add(n); }
       }
       if (expScore > 0) matchedExports.push({ name: exp, score: expScore });
     }
 
     for (const n of needles) {
-      if (segs.includes(n)) { score += 5; matchedTerms.add(n); }
-      else if (lowerPath.includes(n)) { score += 2; matchedTerms.add(n); }
+      if (baseTokens.includes(n)) { score += 8; matchedTerms.add(n); }
+      else if (baseTokens.some((t) => t.startsWith(n))) { score += 4; matchedTerms.add(n); }
+      else if (dirTokens.includes(n)) { score += 2; matchedTerms.add(n); }
+      else if (dirTokens.some((t) => t.startsWith(n))) { score += 1; matchedTerms.add(n); }
     }
 
     matchedExports.sort((a, b) => b.score - a.score || a.name.localeCompare(b.name));
     score += matchedExports.slice(0, 5).reduce((s, e) => s + e.score, 0);
     if (score === 0) continue;
-    score += matchedTerms.size * 8;
-    results.push({ file: f, dir: posix.dirname(f), score, exports: matchedExports.slice(0, 5).map((e) => e.name) });
+    score += matchedTerms.size * 10 + (matchedTerms.size === needles.length ? 12 : 0);
+    results.push({ file: f, dir, score, exports: matchedExports.slice(0, 5).map((e) => e.name) });
   }
 
   results.sort((a, b) => b.score - a.score || a.file.localeCompare(b.file));
