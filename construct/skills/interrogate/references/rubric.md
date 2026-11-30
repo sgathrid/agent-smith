@@ -4,7 +4,7 @@ Apply the lenses that fit the change; most changes need only a few. Every findin
 
 ## Correctness
 
-Does the code do what the intent says, on the sad path as well as the happy one? Edge cases: empty input, missing values, boundaries, off-by-one, encoding, overflow, type coercion. Does a bug fix address the cause or mask a symptom? A guard clause, retry or cast that hides a broken contract elsewhere is a finding; say where the real fix belongs.
+Does the code do what the intent says, on the sad path as well as the happy one? Edge cases: empty input, missing values, boundaries, off-by-one, encoding, overflow, type coercion. Does a bug fix address the producer or band-aid a call site? A defensive guard, swallowed error, suppression, retry or cast that papers over a broken upstream contract is a finding; say where the real fix belongs.
 
 ## Security and privacy
 
@@ -37,7 +37,7 @@ Quadratic or worse complexity on unbounded inputs, N+1 queries or redundant I/O 
 ## Simplicity
 
 - Does the change delete code where it could? A restructuring that makes a branch, mode or helper disappear beats one that rearranges it.
-- Does it reuse the canonical helper or type the codebase already has, or add a near-duplicate?
+- Does it reuse the canonical owner (helper, client, store, or type) the codebase already has, or introduce a parallel split-brain owner?
 - Does it insert ad-hoc conditionals or special cases into unrelated flows? Logic that belongs to one concern should live with that concern.
 - Abstractions with one caller, options for cases that do not exist, and dead parameters are findings. Three lines of duplication beat a premature abstraction.
 

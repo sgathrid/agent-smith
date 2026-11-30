@@ -1,0 +1,505 @@
+#!/usr/bin/env node
+// Fast, zero-dep codebase graph microscope: facts, not verdicts.
+// Usage:
+//   node graph.mjs --diff [base] [--fan-in <n>] [--json]
+//   node graph.mjs --owners <term> [term2 ...] [--json]
+import { readFileSync, readdirSync, existsSync, realpathSync } from 'node:fs';
+import { join, extname, posix, resolve } from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+const IGNORE = new Set(['node_modules', '.git', 'dist', 'build', 'builds', 'target', '.venv', 'venv', '__pycache__', 'vendor', '.next', 'coverage']);
+const JS_EXTS = ['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs'];
+const SRC_EXTS = new Set([...JS_EXTS, '.py', '.go', '.rs']);
+const JS_SET = new Set(JS_EXTS);
+const JS_TO_TS = { '.js': ['.ts', '.tsx'], '.jsx': ['.tsx'], '.mjs': ['.mts'], '.cjs': ['.cts'] };
+
+const toPosix = (p) => p.split('\\').join('/');
+const git = (cwd, args, input) => execFileSync('git', args, { cwd, encoding: 'utf8', input, stdio: ['pipe', 'pipe', 'pipe'] });
+
+export function scanFiles(root) {
+  const out = [];
+  const walk = (dir, rel) => {
+    for (const ent of readdirSync(dir, { withFileTypes: true })) {
+      if (ent.name.startsWith('.') && ent.name !== '.claude-plugin') continue;
+      if (IGNORE.has(ent.name)) continue;
+      const full = join(dir, ent.name);
+      const next = rel ? `${rel}/${ent.name}` : ent.name;
+      if (ent.isDirectory()) walk(full, next);
+      else if (ent.isFile() && SRC_EXTS.has(extname(ent.name))) out.push(next);
+    }
+  };
+  walk(root, '');
+  return out.sort();
+}
+
+function stripCComments(src) {
+  return src.replace(/(["'`])(?:\\.|(?!\1)[^\\])*\1|\/\/[^\n]*|\/\*[\s\S]*?\*\//g, (m, q) => (q ? m : ' '));
+}
+
+function readGoModule(root) {
+  const p = join(root, 'go.mod');
+  if (!existsSync(p)) return null;
+  const m = readFileSync(p, 'utf8').match(/^module\s+(\S+)/m);
+  return m ? m[1] : null;
+}
+
+export function extractImports(file, src, ctx) {
+  const ext = extname(file);
+  const dir = posix.dirname(file);
+  const targets = new Set();
+  const add = (cand) => { if (cand && ctx.files.has(cand) && cand !== file) targets.add(cand); };
+
+  if (JS_SET.has(ext)) {
+    const clean = stripCComments(src);
+    const re = /(?:import|export)\s+(?:[^'";]*?\s+from\s+)?['"]([^'"]+)['"]|(?:require|import)\s*\(\s*['"]([^'"]+)['"]\s*\)/g;
+    for (const m of clean.matchAll(re)) {
+      const spec = m[1] || m[2];
+      if (!spec || !spec.startsWith('.')) continue;
+      const base = posix.normalize(dir === '.' ? spec : `${dir}/${spec}`);
+      if (ctx.files.has(base)) { add(base); continue; }
+      const specExt = posix.extname(base);
+      if (JS_TO_TS[specExt]) {
+        const stem = base.slice(0, -specExt.length);
+        const hit = JS_TO_TS[specExt].map((e) => stem + e).find((c) => ctx.files.has(c));
+        if (hit) { add(hit); continue; }
+      }
+      for (const e of JS_EXTS) {
+        if (ctx.files.has(base + e)) { add(base + e); break; }
+        if (ctx.files.has(`${base}/index${e}`)) { add(`${base}/index${e}`); break; }
+      }
+    }
+  } else if (ext === '.py') {
+    const clean = src.replace(/#[^\n]*/g, '');
+    for (const m of clean.matchAll(/^\s*from\s+(\.+)([\w.]*)\s+import\s+(?:\(([\s\S]*?)\)|([^\n]+))/gm)) {
+      const dots = m[1].length;
+      const mod = m[2] ? m[2].split('.') : [];
+      const parts = dir === '.' ? [] : dir.split('/');
+      const up = parts.slice(0, Math.max(0, parts.length - (dots - 1)));
+      const base = [...up, ...mod].join('/');
+      const imported = (m[3] || m[4] || '').split(',').map((s) => s.trim().split(/\s+/)[0]).filter((s) => /^\w+$/.test(s));
+      let unresolved = 0;
+      for (const name of imported) {
+        const sub = base ? `${base}/${name}` : name;
+        if (ctx.files.has(`${sub}.py`)) add(`${sub}.py`);
+        else if (ctx.files.has(`${sub}/__init__.py`)) add(`${sub}/__init__.py`);
+        else unresolved++;
+      }
+      if (base && ctx.files.has(`${base}.py`)) add(`${base}.py`);
+      else if (base && ctx.files.has(`${base}/__init__.py`) && (unresolved > 0 || imported.length === 0)) add(`${base}/__init__.py`);
+    }
+    for (const m of clean.matchAll(/^\s*(?:from\s+([\w.]+)\s+import|import\s+([\w.]+))/gm)) {
+      const mod = (m[1] || m[2]).replaceAll('.', '/');
+      for (const pfx of ['', 'src/']) {
+        if (ctx.files.has(`${pfx}${mod}.py`)) { add(`${pfx}${mod}.py`); break; }
+        if (ctx.files.has(`${pfx}${mod}/__init__.py`)) { add(`${pfx}${mod}/__init__.py`); break; }
+      }
+    }
+  } else if (ext === '.go' && ctx.goModule) {
+    const clean = stripCComments(src);
+    const specs = [];
+    for (const m of clean.matchAll(/\bimport\s*\(([\s\S]*?)\)/g)) {
+      for (const s of m[1].matchAll(/"([^"]+)"/g)) specs.push(s[1]);
+    }
+    for (const m of clean.matchAll(/\bimport\s+(?:[\w.]+\s+)?"([^"]+)"/g)) specs.push(m[1]);
+    const pfx = ctx.goModule + '/';
+    for (const spec of specs) {
+      if (!spec.startsWith(pfx)) continue;
+      const pkgDir = spec.slice(pfx.length);
+      const rep = ctx.goPkgRep.get(pkgDir);
+      if (rep && posix.dirname(rep) !== dir) add(rep);
+    }
+  } else if (ext === '.rs') {
+    const clean = stripCComments(src);
+    const stem = posix.basename(file, '.rs');
+    for (const m of clean.matchAll(/\bmod\s+(\w+)\s*;/g)) {
+      const name = m[1];
+      const bases = stem === 'mod' || stem === 'lib' || stem === 'main' ? [dir] : [dir, dir === '.' ? stem : `${dir}/${stem}`];
+      for (const b of bases) {
+        const p = b === '.' ? name : `${b}/${name}`;
+        if (ctx.files.has(`${p}.rs`)) { add(`${p}.rs`); break; }
+        if (ctx.files.has(`${p}/mod.rs`)) { add(`${p}/mod.rs`); break; }
+      }
+    }
+    const crateRoot = ctx.files.has('src/lib.rs') || ctx.files.has('src/main.rs') ? 'src' : dir.split('/')[0];
+    for (const m of clean.matchAll(/\buse\s+(crate|super|self)::([\w:]+)/g)) {
+      const [, kind, rest] = m;
+      const segs = rest.split('::');
+      const start = kind === 'crate' ? crateRoot : kind === 'super' ? posix.dirname(dir) : dir;
+      for (let len = segs.length; len >= 1; len--) {
+        const rel = segs.slice(0, len).join('/');
+        const p = start === '.' ? rel : `${start}/${rel}`;
+        if (ctx.files.has(`${p}.rs`)) { add(`${p}.rs`); break; }
+        if (ctx.files.has(`${p}/mod.rs`)) { add(`${p}/mod.rs`); break; }
+      }
+    }
+  }
+  return targets;
+}
+
+export function extractExports(file, src) {
+  const ext = extname(file);
+  const out = new Set();
+  if (JS_SET.has(ext)) {
+    const clean = stripCComments(src);
+    for (const m of clean.matchAll(/\bexport\s+(?:default\s+)?(?:async\s+)?(?:function\*?|class|const|let|var|type|interface|enum)\s+(\w+)/g)) out.add(m[1]);
+    for (const m of clean.matchAll(/\bexport\s*\{([^}]+)\}/g)) {
+      for (const part of m[1].split(',')) {
+        const name = part.trim().split(/\s+as\s+/).pop()?.trim();
+        if (name && /^\w+$/.test(name)) out.add(name);
+      }
+    }
+  } else if (ext === '.py') {
+    for (const m of src.matchAll(/^(?:async\s+)?(?:def|class)\s+([A-Za-z]\w*)/gm)) out.add(m[1]);
+    for (const m of src.matchAll(/^([A-Z][A-Z0-9_]{2,})\s*=/gm)) out.add(m[1]);
+  } else if (ext === '.go') {
+    for (const m of stripCComments(src).matchAll(/^(?:func\s+(?:\([^)]*\)\s*)?|type\s+|const\s+|var\s+)([A-Z]\w*)/gm)) out.add(m[1]);
+  } else if (ext === '.rs') {
+    for (const m of stripCComments(src).matchAll(/\bpub(?:\([^)]*\))?\s+(?:async\s+)?(?:fn|struct|enum|trait|type|const|static|mod)\s+(\w+)/g)) out.add(m[1]);
+  }
+  return [...out];
+}
+
+function makeCtx(files, goModule) {
+  const fileSet = new Set(files);
+  const goPkgRep = new Map();
+  if (goModule) {
+    for (const f of files) {
+      if (!f.endsWith('.go') || f.endsWith('_test.go')) continue;
+      const d = posix.dirname(f);
+      if (!goPkgRep.has(d)) goPkgRep.set(d, f);
+    }
+  }
+  return { files: fileSet, goModule, goPkgRep };
+}
+
+export function buildGraph(root, files, readOverride) {
+  const ctx = makeCtx(files, readGoModule(root));
+  const graph = new Map();
+  for (const f of files) {
+    const src = readOverride ? readOverride(f) : readFileSync(join(root, f), 'utf8');
+    graph.set(f, src == null ? new Set() : extractImports(f, src, ctx));
+  }
+  return graph;
+}
+
+function tarjanScc(graph) {
+  let idx = 0;
+  const index = new Map(), low = new Map(), onStack = new Set(), stack = [], sccId = new Map();
+  let nextScc = 0;
+  const visit = (v) => {
+    index.set(v, idx); low.set(v, idx); idx++;
+    stack.push(v); onStack.add(v);
+    for (const w of graph.get(v) || []) {
+      if (!index.has(w)) { visit(w); low.set(v, Math.min(low.get(v), low.get(w))); }
+      else if (onStack.has(w)) low.set(v, Math.min(low.get(v), index.get(w)));
+    }
+    if (low.get(v) === index.get(v)) {
+      const id = nextScc++;
+      while (true) {
+        const w = stack.pop(); onStack.delete(w); sccId.set(w, id);
+        if (w === v) break;
+      }
+    }
+  };
+  for (const v of graph.keys()) if (!index.has(v)) visit(v);
+  return sccId;
+}
+
+function shortestPath(graph, start, goal, allowed) {
+  const prev = new Map([[start, null]]);
+  const q = [start];
+  for (let i = 0; i < q.length; i++) {
+    const u = q[i];
+    for (const w of graph.get(u) || []) {
+      if (w === goal) {
+        const path = [goal];
+        for (let cur = u; cur !== null; cur = prev.get(cur)) path.push(cur);
+        return path.reverse();
+      }
+      if (!prev.has(w) && allowed.has(w)) { prev.set(w, u); q.push(w); }
+    }
+  }
+  return null;
+}
+
+function canonicalCycle(nodes) {
+  let minIdx = 0;
+  for (let i = 1; i < nodes.length; i++) if (nodes[i] < nodes[minIdx]) minIdx = i;
+  const rot = [...nodes.slice(minIdx), ...nodes.slice(0, minIdx)];
+  return [...rot, rot[0]];
+}
+
+export function moduleOf(file) {
+  const dir = posix.dirname(file);
+  if (dir === '.') return '.';
+  return dir.split('/').slice(0, 2).join('/');
+}
+
+export function diffGraphs(baseGraph, currGraph, changedFiles, fanInThreshold = 5) {
+  const baseScc = tarjanScc(baseGraph);
+  const currScc = tarjanScc(currGraph);
+  const sccMembers = new Map();
+  for (const [n, id] of currScc) {
+    if (!sccMembers.has(id)) sccMembers.set(id, new Set());
+    sccMembers.get(id).add(n);
+  }
+
+  const seenCycles = new Set();
+  const newCycles = [];
+  for (const [u, targets] of currGraph) {
+    for (const v of targets) {
+      if (baseGraph.get(u)?.has(v)) continue;
+      if (u === v) {
+        const key = `${u} -> ${u}`;
+        if (!seenCycles.has(key)) { seenCycles.add(key); newCycles.push([u, u]); }
+        continue;
+      }
+      if (currScc.get(u) !== currScc.get(v)) continue;
+      if (baseScc.has(u) && baseScc.get(u) === baseScc.get(v)) continue;
+      const path = shortestPath(currGraph, v, u, sccMembers.get(currScc.get(u)));
+      if (!path) continue;
+      const cyc = canonicalCycle(path);
+      const key = cyc.join(' -> ');
+      if (!seenCycles.has(key)) { seenCycles.add(key); newCycles.push(cyc); }
+    }
+  }
+
+  const baseModEdges = new Set();
+  for (const [u, targets] of baseGraph) {
+    const mu = moduleOf(u);
+    for (const v of targets) {
+      const mv = moduleOf(v);
+      if (mu !== mv) baseModEdges.add(`${mu} -> ${mv}`);
+    }
+  }
+  const newModEdgeMap = new Map();
+  for (const [u, targets] of currGraph) {
+    const mu = moduleOf(u);
+    for (const v of targets) {
+      const mv = moduleOf(v);
+      if (mu === mv) continue;
+      const key = `${mu} -> ${mv}`;
+      if (baseModEdges.has(key)) continue;
+      if (!newModEdgeMap.has(key)) newModEdgeMap.set(key, []);
+      newModEdgeMap.get(key).push(`${u} -> ${v}`);
+    }
+  }
+  const newCrossModuleEdges = [...newModEdgeMap.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([boundary, examples]) => ({ boundary, count: examples.length, examples: examples.slice(0, 3) }));
+
+  const dependents = new Map();
+  for (const [u, targets] of currGraph) {
+    for (const v of targets) {
+      if (!dependents.has(v)) dependents.set(v, []);
+      dependents.get(v).push(u);
+    }
+  }
+  const hubs = [];
+  for (const f of changedFiles) {
+    const deps = dependents.get(f);
+    if (!deps || deps.length < fanInThreshold) continue;
+    deps.sort();
+    hubs.push({ file: f, dependents: deps.length, sample: deps.slice(0, 4) });
+  }
+  hubs.sort((a, b) => b.dependents - a.dependents || a.file.localeCompare(b.file));
+
+  return { newCycles, newCrossModuleEdges, hubs };
+}
+
+function readGitBatch(root, ref, files) {
+  if (!files.length) return new Map();
+  const input = files.map((f) => `${ref}:${f}`).join('\n') + '\n';
+  const raw = execFileSync('git', ['cat-file', '--batch'], { cwd: root, input, maxBuffer: 64 * 1024 * 1024 });
+  const out = new Map();
+  let off = 0;
+  for (const f of files) {
+    const nl = raw.indexOf(10, off);
+    if (nl < 0) break;
+    const header = raw.subarray(off, nl).toString('utf8');
+    off = nl + 1;
+    if (header.endsWith(' missing')) continue;
+    const size = Number(header.split(' ')[2]);
+    out.set(f, raw.subarray(off, off + size).toString('utf8'));
+    off += size + 1;
+  }
+  return out;
+}
+
+export function runDiff(cwd, baseArg, fanInThreshold = 5) {
+  const root = git(cwd, ['rev-parse', '--show-toplevel']).trim();
+  let baseRef = baseArg;
+  let changed = new Set();
+
+  if (baseRef) {
+    git(root, ['rev-parse', '--verify', `${baseRef}^{commit}`]);
+    for (const f of git(root, ['diff', '--name-only', baseRef]).split('\n').filter(Boolean)) changed.add(toPosix(f));
+    for (const f of git(root, ['ls-files', '--others', '--exclude-standard']).split('\n').filter(Boolean)) changed.add(toPosix(f));
+  } else {
+    const dirty = git(root, ['status', '--porcelain']).trim();
+    if (dirty) {
+      baseRef = 'HEAD';
+      for (const f of git(root, ['diff', '--name-only', 'HEAD']).split('\n').filter(Boolean)) changed.add(toPosix(f));
+      for (const f of git(root, ['ls-files', '--others', '--exclude-standard']).split('\n').filter(Boolean)) changed.add(toPosix(f));
+    } else {
+      try {
+        git(root, ['rev-parse', '--verify', 'HEAD~1^{commit}']);
+        baseRef = 'HEAD~1';
+        for (const f of git(root, ['diff', '--name-only', 'HEAD~1', 'HEAD']).split('\n').filter(Boolean)) changed.add(toPosix(f));
+      } catch {
+        return { base: null, changedCount: 0, newCycles: [], newCrossModuleEdges: [], hubs: [] };
+      }
+    }
+  }
+
+  const currFiles = scanFiles(root);
+  const currGraph = buildGraph(root, currFiles);
+
+  const baseTree = git(root, ['ls-tree', '-r', '--name-only', baseRef]).split('\n').filter(Boolean).map(toPosix);
+  const baseFiles = baseTree.filter((f) => SRC_EXTS.has(extname(f)) && !f.split('/').some((p) => IGNORE.has(p) || (p.startsWith('.') && p !== '.claude-plugin')));
+  const baseFileSet = new Set(baseFiles);
+  const baseCtx = makeCtx(baseFiles, readGoModule(root));
+
+  const changedInBase = [...changed].filter((f) => baseFileSet.has(f));
+  const baseContents = readGitBatch(root, baseRef, changedInBase);
+  const baseGraph = new Map();
+  for (const f of baseFiles) {
+    if (changed.has(f)) {
+      const src = baseContents.get(f);
+      baseGraph.set(f, src == null ? new Set() : extractImports(f, src, baseCtx));
+    } else {
+      const edges = new Set();
+      for (const t of currGraph.get(f) || []) if (baseFileSet.has(t)) edges.add(t);
+      baseGraph.set(f, edges);
+    }
+  }
+
+  const changedSrc = [...changed].filter((f) => SRC_EXTS.has(extname(f)));
+  return { base: baseRef, changedCount: changedSrc.length, ...diffGraphs(baseGraph, currGraph, changedSrc, fanInThreshold) };
+}
+
+export function findOwners(root, terms, limit = 15) {
+  const needles = terms.map((t) => t.toLowerCase()).filter(Boolean);
+  const files = scanFiles(root);
+  const results = [];
+
+  for (const f of files) {
+    const lowerPath = f.toLowerCase();
+    const segs = lowerPath.replace(/\.[^.]+$/, '').split(/[/_.-]+/);
+    const src = readFileSync(join(root, f), 'utf8');
+    const exports = extractExports(f, src);
+
+    let score = 0;
+    const matchedTerms = new Set();
+    const matchedExports = [];
+
+    for (const exp of exports) {
+      const le = exp.toLowerCase();
+      let expScore = 0;
+      for (const n of needles) {
+        if (le === n) { expScore += 10; matchedTerms.add(n); }
+        else if (le.startsWith(n) || le.endsWith(n)) { expScore += 6; matchedTerms.add(n); }
+        else if (le.includes(n)) { expScore += 3; matchedTerms.add(n); }
+      }
+      if (expScore > 0) matchedExports.push({ name: exp, score: expScore });
+    }
+
+    for (const n of needles) {
+      if (segs.includes(n)) { score += 5; matchedTerms.add(n); }
+      else if (lowerPath.includes(n)) { score += 2; matchedTerms.add(n); }
+    }
+
+    matchedExports.sort((a, b) => b.score - a.score || a.name.localeCompare(b.name));
+    score += matchedExports.slice(0, 5).reduce((s, e) => s + e.score, 0);
+    if (score === 0) continue;
+    score += matchedTerms.size * 8;
+    results.push({ file: f, dir: posix.dirname(f), score, exports: matchedExports.slice(0, 5).map((e) => e.name) });
+  }
+
+  results.sort((a, b) => b.score - a.score || a.file.localeCompare(b.file));
+  return results.slice(0, limit);
+}
+
+function formatDiff(res) {
+  const { newCycles, newCrossModuleEdges, hubs } = res;
+  if (!newCycles.length && !newCrossModuleEdges.length && !hubs.length) return 'clean';
+  const lines = [];
+  if (newCycles.length) {
+    lines.push(`new cycles (${newCycles.length}):`);
+    for (const c of newCycles) lines.push(`  ${c.join(' -> ')}`);
+  }
+  if (newCrossModuleEdges.length) {
+    lines.push(`new cross-module edges (${newCrossModuleEdges.length}):`);
+    for (const e of newCrossModuleEdges) {
+      const more = e.count > e.examples.length ? `, +${e.count - e.examples.length} more` : '';
+      lines.push(`  ${e.boundary} (${e.examples.join(', ')}${more})`);
+    }
+  }
+  if (hubs.length) {
+    lines.push(`high fan-in hubs touched (${hubs.length}):`);
+    for (const h of hubs) {
+      const more = h.dependents > h.sample.length ? `, +${h.dependents - h.sample.length} more` : '';
+      lines.push(`  ${h.file} (${h.dependents} dependents: ${h.sample.join(', ')}${more})`);
+    }
+  }
+  return lines.join('\n');
+}
+
+function formatOwners(matches) {
+  if (!matches.length) return 'clean';
+  const byDir = new Map();
+  for (const m of matches) {
+    if (!byDir.has(m.dir)) byDir.set(m.dir, []);
+    byDir.get(m.dir).push(m);
+  }
+  const lines = [];
+  for (const [dir, items] of byDir) {
+    lines.push(`${dir}/`);
+    for (const it of items) {
+      const ex = it.exports.length ? ` [${it.exports.join(', ')}]` : '';
+      lines.push(`  ${posix.basename(it.file)}${ex}`);
+    }
+  }
+  return lines.join('\n');
+}
+
+function main() {
+  const args = process.argv.slice(2);
+  if (args.includes('--help') || args.includes('-h')) {
+    console.log('Usage:\n  node graph.mjs --diff [base] [--fan-in <n>] [--json]\n  node graph.mjs --owners <term> [term2 ...] [--json]');
+    process.exit(0);
+  }
+  let mode = null, baseArg = null, json = false, fanIn = 5, cwd = process.cwd();
+  const terms = [];
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (a === '--json') json = true;
+    else if (a === '--fan-in') { fanIn = Number(args[++i]); if (!Number.isInteger(fanIn) || fanIn < 1) { console.error('--fan-in requires a positive integer'); process.exit(1); } }
+    else if (a === '--cwd') { cwd = resolve(args[++i] || ''); }
+    else if (a === '--diff') { mode = 'diff'; if (args[i + 1] && !args[i + 1].startsWith('-')) baseArg = args[++i]; }
+    else if (a === '--owners') { mode = 'owners'; while (args[i + 1] && !args[i + 1].startsWith('-')) terms.push(args[++i]); }
+    else { console.error(`Unknown argument: ${a}`); process.exit(1); }
+  }
+  if (!mode || (mode === 'owners' && !terms.length)) {
+    console.error('Specify --diff [base] or --owners <term> [term2 ...]');
+    process.exit(1);
+  }
+  try {
+    if (mode === 'diff') {
+      const res = runDiff(cwd, baseArg, fanIn);
+      console.log(json ? JSON.stringify(res, null, 2) : formatDiff(res));
+    } else {
+      let root = cwd;
+      try { root = git(cwd, ['rev-parse', '--show-toplevel']).trim(); } catch {}
+      const matches = findOwners(root, terms);
+      console.log(json ? JSON.stringify(matches, null, 2) : formatOwners(matches));
+    }
+  } catch (err) {
+    console.error(err.stderr ? err.stderr.toString().trim() : err.message);
+    process.exit(1);
+  }
+}
+
+const isEntry = process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
+if (isEntry) main();

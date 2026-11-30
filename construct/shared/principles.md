@@ -11,7 +11,7 @@ This prevents code that grows a layer per fix until nobody can answer "where doe
 
 ## Root cause
 
-Reproduce first, then ask why until you reach the cause, and fix it there. A guard that silences a crash leaves the bug in place.
+Reproduce first, then ask why until you reach the cause, and fix it there. Fix the producer, not the consumer: defensive guards belong at untrusted boundaries, not internal call sites papering over a broken upstream contract. A guard that silences a crash leaves the bug in place.
 Search for the same pattern and fix every instance. When stuck, instrument and read the real error instead of guessing.
 For "fails after restart", suspect stale state first: caches, lock files, config, serialized data.
 After two fixes that share a premise fail, write the premise down in one sentence and test it before writing a third.
@@ -55,7 +55,7 @@ Prose comes last because it relies on someone noticing, remembering and complyin
 
 ## Ownership
 
-Give each piece of state and each concept exactly one owner, and compute each thing in one place.
+Give each piece of state and each concept exactly one owner, and compute each thing in one place. Before creating a new helper, client, or store, find the existing owner and extend or reuse it instead of splitting the concept across parallel copies.
 When concurrent actors write to the same file, key or branch, remove the shared write target first (one owned target per actor, merged at read time). Add a lock only when a single writer is a real invariant.
 Make operations converge: running one twice, or after an interruption, leaves the same result.
 This prevents drift between copies, intermittent races and half-finished states after a crash.
