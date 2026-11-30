@@ -5,14 +5,15 @@ import path from 'node:path';
 import test from 'node:test';
 import { ForgeService } from '../forge/service.ts';
 import { controlledProvider } from '../forge/testing/steer-harness.ts';
-import { allowedProviders, assertClaudeAllowed, isClaudeModel, isClaudeTarget, visibleCatalog } from './claude-gate.ts';
+import { allowedProviders, assertClaudeAllowed, isClaudeModel, isClaudeTarget, visibleAliases, visibleCatalog } from './claude-gate.ts';
 import type { ModelCatalog } from './types.ts';
 
 const allow = { AGENT_SMITH_ALLOW_CLAUDE: '1' };
 
-test('isClaudeModel: bare, effort-suffixed, vendor-prefixed, Bedrock and nested anthropic Claude ids; nothing else', () => {
+test('isClaudeModel: any id naming claude or anthropic as a token; nothing else', () => {
   for (const id of [
-    'claude-opus-5-5-high', 'claude-sonnet-5-5-max', 'sonnet', 'opus', 'haiku', 'fable',
+    'claude-opus-5-5-high', 'claude-sonnet-5-5-max', 'm-claude',
+    'databricks/databricks-claude-sonnet-4', 'sap-ai-core/anthropic--claude-4-sonnet',
     'opencode/claude-sonnet-5-5', 'opencode-go/claude-haiku-5-5', 'anthropic/anything', 'Claude-Opus-5',
     'amazon-bedrock/anthropic.claude-sonnet-4-5-20250929-v1:0',
     'bedrock/us.anthropic.claude-3-5-sonnet-20241022-v2:0',
@@ -21,24 +22,37 @@ test('isClaudeModel: bare, effort-suffixed, vendor-prefixed, Bedrock and nested 
   ]) {
     assert.equal(isClaudeModel(id), true, id);
   }
-  for (const id of ['gemini-4-neon-high', 'gpt-5.6-sol', 'openai/gpt-5', 'kimi-code/k3', 'opencode/big-pickle', 'm-claude', 'operator', undefined, null, '']) {
+  for (const id of ['gemini-4-neon-high', 'gpt-5.6-sol', 'openai/gpt-5', 'kimi-code/k3', 'opencode/big-pickle', 'operator', 'opus', 'ollama/fable:7b', 'huggingface/Helsinki-NLP/opus-mt-en-de', 'claudette', undefined, null, '']) {
     assert.equal(isClaudeModel(id), false, String(id));
   }
-  assert.equal(isClaudeTarget('claude', undefined), true);
+  assert.equal(isClaudeTarget('claude', 'opus'), true);
   assert.equal(isClaudeTarget('agy', 'gemini-4-neon-high'), false);
   assert.ok(!allowedProviders({}).includes('claude'));
   assert.ok(allowedProviders(allow).includes('claude'));
 });
 
-test('assertClaudeAllowed refuses Claude unless AGENT_SMITH_ALLOW_CLAUDE=1', () => {
-  assert.throws(() => assertClaudeAllowed('claude', undefined, {}), /provider claude is not available: Claude models run natively here\. Choose another provider\./);
-  assert.throws(() => assertClaudeAllowed('agy', 'claude-opus-5-5-high', {}), /model "claude-opus-5-5-high" on agy is not available: Claude models run natively here\. Choose a non-Claude model\./);
-  assert.throws(() => assertClaudeAllowed('opencode', 'opencode/claude-sonnet-5-5', {}), /Choose a non-Claude model\./);
-  assert.throws(() => assertClaudeAllowed('opencode', 'amazon-bedrock/anthropic.claude-sonnet-4-5-20250929-v1:0', {}), /Choose a non-Claude model\./);
-  assert.doesNotThrow(() => assertClaudeAllowed('agy', 'gemini-4-neon-high', {}));
-  assert.doesNotThrow(() => assertClaudeAllowed('agy', undefined, {}));
-  assert.doesNotThrow(() => assertClaudeAllowed('claude', 'opus', allow));
-  assert.doesNotThrow(() => assertClaudeAllowed('agy', 'claude-opus-5-5-high', allow));
+test('assertClaudeAllowed refuses Claude, named or as the harness default, unless AGENT_SMITH_ALLOW_CLAUDE=1', () => {
+  const none = () => ({});
+  assert.throws(() => assertClaudeAllowed('claude', undefined, none, {}), /^Error: provider claude is not available: Claude models run natively here\.$/);
+  assert.throws(() => assertClaudeAllowed('agy', 'claude-opus-5-5-high', none, {}), /^Error: model "claude-opus-5-5-high" on agy is not available: Claude models run natively here\.$/);
+  assert.throws(() => assertClaudeAllowed('opencode', 'amazon-bedrock/anthropic.claude-sonnet-4-5-20250929-v1:0', none, {}), /not available/);
+  assert.throws(() => assertClaudeAllowed('kimi', undefined, () => ({ model: 'claude-sonnet-5-5' }), {}), /model "claude-sonnet-5-5" on kimi is not available/);
+  assert.throws(() => assertClaudeAllowed('agy', '', () => ({ model: 'claude-opus-5-5' }), {}), /model "claude-opus-5-5" on agy/);
+  assert.doesNotThrow(() => assertClaudeAllowed('agy', 'gemini-4-neon-high', none, {}));
+  assert.doesNotThrow(() => assertClaudeAllowed('agy', undefined, none, {}));
+  assert.doesNotThrow(() => assertClaudeAllowed('claude', 'opus', none, allow));
+  assert.doesNotThrow(() => assertClaudeAllowed('agy', 'claude-opus-5-5-high', none, allow));
+});
+
+test('visibleAliases drops aliases that point at Claude and the role defaults that name them', () => {
+  const described = {
+    aliases: [{ name: 'deep', provider: 'claude', model: 'opus' }, { name: 'oc', provider: 'opencode', model: 'anthropic/x' }, { name: 'fast', provider: 'codex' }],
+    roleDefaults: { review: 'deep', implement: 'fast' },
+  };
+  const none = () => ({});
+  assert.deepEqual(visibleAliases(described, none, {}), { aliases: [{ name: 'fast', provider: 'codex' }], roleDefaults: { implement: 'fast' } });
+  assert.deepEqual(visibleAliases(described, () => ({ model: 'claude-sonnet-5-5' }), {}), { aliases: [], roleDefaults: {} }, 'an alias with no model uses the harness default');
+  assert.equal(visibleAliases(described, none, allow), described);
 });
 
 test('visibleCatalog drops provider claude, Claude models and a Claude default, while keeping a non-Claude default', () => {
@@ -63,7 +77,6 @@ test('visibleCatalog drops provider claude, Claude models and a Claude default, 
 });
 
 test('the service refuses a Claude model, named or as the harness default, before starting a worker', async () => {
-  delete process.env.AGENT_SMITH_ALLOW_CLAUDE;
   const fake = controlledProvider('agy');
   const cat: ModelCatalog = {
     provider: 'agy',
@@ -88,7 +101,6 @@ test('the service refuses a Claude model, named or as the harness default, befor
 });
 
 test('follow_up and steer refuse Claude model overrides, Claude harness defaults, and existing claude workers', async () => {
-  delete process.env.AGENT_SMITH_ALLOW_CLAUDE;
   const agyFake = controlledProvider('agy');
   let harnessModel: string | undefined;
   const repo = mkdtempSync(path.join(tmpdir(), 'agent-smith-gate-followup-'));
@@ -115,6 +127,22 @@ test('follow_up and steer refuse Claude model overrides, Claude harness defaults
   );
   assert.equal(agyFake.turns.length, 1, 'no follow-up turn started');
 
+  // A worker spawned without a model whose harness reported a Claude id is not continued.
+  harnessModel = undefined;
+  const reported = await agySvc.spawnTracked({ mode: 'review', prompt: 'first', provider: 'agy', name: 'w-reported' });
+  agyFake.turns[1]!.emit({ kind: 'started', at: new Date().toISOString(), conversationId: 'conv-2', model: 'claude-opus-5-5-high' });
+  agyFake.turns[1]!.finish({ exitCode: 0 });
+  await reported.done;
+  await assert.rejects(agySvc.followUp({ worker: 'w-reported', prompt: 'next' }), /model "claude-opus-5-5-high" on agy is not available/);
+  // A readable non-Claude default does not clear it: the resumed conversation keeps the reported model.
+  harnessModel = 'gemini-4-neon';
+  await assert.rejects(agySvc.followUp({ worker: 'w-reported', prompt: 'next' }), /model "claude-opus-5-5-high" on agy is not available/);
+  await assert.rejects(agySvc.steer({ worker: 'w-reported', prompt: 'redirect' }), /model "claude-opus-5-5-high" on agy is not available/);
+  assert.equal(agyFake.turns.length, 2, 'no follow-up turn started');
+  // Naming another model moves the worker off Claude.
+  await agySvc.followUp({ worker: 'w-reported', prompt: 'next', model: 'gemini-4-neon' });
+  assert.equal(agyFake.turns.length, 3);
+
   // Existing claude worker (created while opt-in was enabled) is refused once opt-in is off.
   const claudeFake = controlledProvider('claude');
   const claudeRepo = mkdtempSync(path.join(tmpdir(), 'agent-smith-gate-claude-'));
@@ -131,14 +159,14 @@ test('follow_up and steer refuse Claude model overrides, Claude harness defaults
     delete process.env.AGENT_SMITH_ALLOW_CLAUDE;
     await assert.rejects(
       claudeSvc.steer({ worker: 'w-claude', prompt: 'redirect', allowFresh: true }),
-      /provider claude is not available.*Choose another provider\./,
+      /provider claude is not available/,
     );
     claudeFake.turns[0]!.emit({ kind: 'started', at: new Date().toISOString(), conversationId: 'conv-c' });
     claudeFake.turns[0]!.finish({ exitCode: 0 });
     await running.done;
     await assert.rejects(
       claudeSvc.followUp({ worker: 'w-claude', prompt: 'continue' }),
-      /provider claude is not available.*Choose another provider\./,
+      /provider claude is not available/,
     );
   } finally {
     delete process.env.AGENT_SMITH_ALLOW_CLAUDE;

@@ -5,7 +5,7 @@ import { EFFORTS as EFFORT_LIST } from '../../../pipeline/types.ts';
 import { LIVENESS_STATES } from '../../mod/hooks/stale.ts';
 import { EARLIER_TURNS_CAP } from './views.ts';
 
-/** Providers Claude may name. Provider claude needs AGENT_SMITH_ALLOW_CLAUDE=1 (see providers/claude-gate.ts). */
+/** Providers shown to Claude: schema enums, server instructions and list_capabilities. Arguments are parsed against the registry; providers/claude-gate.ts refuses Claude. */
 export const PROVIDERS = allowedProviders();
 const EFFORTS: string[] = [...EFFORT_LIST];
 export const string = { type: 'string', minLength: 1 };

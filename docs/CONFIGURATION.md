@@ -56,7 +56,7 @@ Only variables the code reads.
 | `AGENT_SMITH_CODEX_BIN` | `providers/codex.ts` | `codex` | Same, for codex. |
 | `AGENT_SMITH_OPENCODE_BIN` | `providers/opencode.ts` | `opencode` | Same, for opencode. |
 | `AGENT_SMITH_CLAUDE_BIN` | `providers/claude.ts` | `claude` | Same, for the claude worker. |
-| `AGENT_SMITH_ALLOW_CLAUDE` | `providers/claude-gate.ts` | unset | `1` enables provider `claude` and Claude models served by other providers (hidden and refused by default because Claude runs natively in the host). |
+| `AGENT_SMITH_ALLOW_CLAUDE` | `providers/claude-gate.ts` | unset | `1` enables provider `claude` and any model whose id names `claude` or `anthropic` on another provider. Without it they are hidden from `list_capabilities` and refused on spawn, `follow_up` and `steer`, because Claude runs natively in the host. An alias or role default in `models.json` that points at one is refused too, never rerouted. |
 | `AGENT_SMITH_KIMI_BIN` | `providers/kimi.ts` | `kimi` | Same, for the kimi worker. |
 | `AGENT_SMITH_CODEX_SANDBOX` | `providers/codex.ts` | unset | `read-only`, `workspace-write` or `danger-full-access`; overrides every other codex sandbox choice (including `unrestricted` and a mode's read-only request). Other values ignored. Shown in the ack `sandbox` string. |
 | `AGENT_SMITH_CODEX_MODEL` | `providers/codex.ts` | unset | Appended as `-c model="<value>"` to every codex run when nonempty, in addition to any `--model` from the request. Not validated and not reflected in `modelResolved`. |

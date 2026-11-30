@@ -1044,10 +1044,10 @@ test('Claude is hidden and refused unless the user opts in', async () => {
   const pipeline = await callTool(ctxWith([agy]), 'run_pipeline', { spec: { name: 'p', stages: [{ name: 'impl', provider: 'agy', model: 'claude-opus-5-5', prompt: 'x' }] } });
   assert.equal(pipeline.isError, true);
   assert.match(text(pipeline), /stage 'impl': model "claude-opus-5-5" on agy is not available/);
-  assert.match(text(await callTool(ctxWith([agy]), 'spawn_job', { mode: 'review', provider: 'claude', prompt: 'x' })), /provider must be one of/);
+  assert.equal(text(await callTool(ctxWith([agy]), 'spawn_job', { mode: 'review', provider: 'claude', prompt: 'x' })), 'provider claude is not available: Claude models run natively here.');
 });
 
-test('Claude-targeting aliases and roleDefaults are hidden, explicit aliases refused, and blocked roleDefaults ignored', async () => {
+test('aliases and role defaults that point at Claude are hidden, and refused by name when used', async () => {
   const repo = mkdtempSync(path.join(tmpdir(), 'agent-smith-gate-alias-'));
   mkdirSync(path.join(repo, '.agent-smith'), { recursive: true });
   writeFileSync(path.join(repo, '.agent-smith', 'models.json'), JSON.stringify({
@@ -1068,27 +1068,28 @@ test('Claude-targeting aliases and roleDefaults are hidden, explicit aliases ref
   assert.deepEqual(caps.aliases.aliases.map((a: any) => a.name), ['fast']);
   assert.deepEqual(caps.aliases.roleDefaults, { implement: 'fast' });
 
-  // Explicit Claude alias is refused.
-  const explicitClaude = await callTool(ctx, 'spawn_job', { mode: 'review', model: 'deep', prompt: 'x' });
-  assert.equal(explicitClaude.isError, true);
-  assert.match(text(explicitClaude), /provider claude is not available.*Choose another provider\./);
-  const explicitBedrock = await callTool(ctx, 'spawn_job', { mode: 'review', model: 'occlaude', prompt: 'x' });
-  assert.equal(explicitBedrock.isError, true);
-  assert.match(text(explicitBedrock), /is not available.*Choose a non-Claude model\./);
+  const explicit = await callTool(ctx, 'spawn_job', { mode: 'implement', model: 'deep', prompt: 'x' });
+  assert.equal(explicit.isError, true);
+  assert.equal(text(explicit), 'provider claude is not available: Claude models run natively here. It came from alias "deep" in models.json; pass provider or model to choose another.');
+  const bedrock = await callTool(ctx, 'spawn_job', { mode: 'implement', model: 'occlaude', prompt: 'x' });
+  assert.match(text(bedrock), /^model "amazon-bedrock\/anthropic\.claude-sonnet-4-5-20250929-v1:0" on opencode is not available.*alias "occlaude"/);
 
-  // Blocked roleDefault for review is ignored and falls back to the sole allowed provider (codex).
-  const fallback = await callTool(ctx, 'spawn_job', { mode: 'review', prompt: 'x' });
-  assert.equal(fallback.isError, undefined, text(fallback));
-  assert.equal(seen.length, 1);
+  // A role default that points at Claude is refused, never rerouted to another provider.
+  const viaRole = await callTool(ctx, 'spawn_job', { mode: 'review', prompt: 'x' });
+  assert.equal(viaRole.isError, true);
+  assert.match(text(viaRole), /^provider claude is not available.*the role default "deep" in models\.json; pass provider or model/);
+  const pipeline = await callTool(ctx, 'run_pipeline', { spec: { name: 'p', task: 't' } });
+  assert.equal(pipeline.isError, true);
+  assert.match(text(pipeline), /stage 'review': provider claude is not available/);
+  assert.equal(seen.length, 0, 'nothing spawned');
+
+  // Naming a provider overrides the role default.
+  const chosen = await callTool(ctx, 'spawn_job', { mode: 'review', provider: 'codex', prompt: 'x' });
+  assert.equal(chosen.isError, undefined, text(chosen));
   assert.equal(seen[0]!.provider, 'codex');
-
-  // Direct defaultMixedPipeline also ignores blocked Claude roleDefaults.
-  const { loadModelConfig } = await import('../../../../providers/aliases.ts');
-  const pipe = await defaultMixedPipeline({ name: 'p', task: 't', modelConfig: loadModelConfig({ repo }) }, async () => [cat('codex')]);
-  assert.deepEqual(pipe.stages.map(s => s.provider), ['codex', 'codex', 'codex']);
 });
 
-test('spawn_job({ from }) can switch away from an earlier claude worker, and refuses without override', async () => {
+test('spawn_job({ from }) an earlier claude worker: another provider works, alone or per variant; reuse is refused', async () => {
   const repo = mkdtempSync(path.join(tmpdir(), 'agent-smith-gate-from-'));
   const oldJobDir = path.join(repo, '.agent-smith', 'jobs', 'old-claude-job');
   mkdirSync(oldJobDir, { recursive: true });
@@ -1121,6 +1122,38 @@ test('spawn_job({ from }) can switch away from an earlier claude worker, and ref
   // Reusing without provider override is still refused.
   const kept = await callTool(ctx, 'spawn_job', { from: 'old-claude' });
   assert.equal(kept.isError, true);
-  assert.match(text(kept), /provider must be one of/);
+  assert.match(text(kept), /^provider claude is not available/);
   assert.equal(seen.length, 1);
+
+  // Naming the provider a worker already ran on keeps its saved model, even when the saved request named none.
+  writeFileSync(path.join(oldJobDir, 'request.json'), JSON.stringify({ mode: 'review', prompt: 'check this', model: 'gpt-5', effort: 'high' }));
+  const sameCtx: HandlerContext = { ...ctx, service: withWorkerLookup({ repo, resolveWorkerHead: async () => ({ jobId: 'old-claude-job', workerId: 'old-claude-job', name: 'old-codex', provider: 'codex', status: 'succeeded', mode: 'review', cwd: repo }), earlierTurns: async () => [], spawnJob: async (req: Record<string, unknown>) => { seen.push(req); return { jobId: 'same', provider: req.provider }; } }) as never };
+  const same = await callTool(sameCtx, 'spawn_job', { from: 'old-codex', provider: 'codex' });
+  assert.equal(same.isError, undefined, text(same));
+  assert.deepEqual([seen[1]!.model, seen[1]!.effort], ['gpt-5', 'high']);
+  seen.length = 1;
+  writeFileSync(path.join(oldJobDir, 'request.json'), JSON.stringify({ mode: 'review', prompt: 'check this', provider: 'claude', model: 'opus', effort: 'high', unrestricted: true }));
+
+  const fanned = await callTool(ctx, 'spawn_job', { from: 'old-claude', variants: [{ name: 'a', provider: 'codex' }, { name: 'b', provider: 'codex', model: 'gpt-5' }] });
+  assert.equal(fanned.isError, undefined, text(fanned));
+  assert.deepEqual(seen.slice(1).map(r => [r.provider, r.model]), [['codex', undefined], ['codex', 'gpt-5']]);
+});
+
+test('with AGENT_SMITH_ALLOW_CLAUDE=1 the tools list and start Claude', async () => {
+  process.env.AGENT_SMITH_ALLOW_CLAUDE = '1';
+  try {
+    const repo = mkdtempSync(path.join(tmpdir(), 'agent-smith-gate-allow-'));
+    const seen: Array<Record<string, unknown>> = [];
+    const service = withWorkerLookup({ repo, spawnJob: async (req: Record<string, unknown>) => { seen.push(req); return { jobId: 'j', provider: req.provider }; } }) as never;
+    const agy = cat('agy', { models: [{ id: 'claude-opus-5-5', label: 'c', efforts: [] }] });
+    const ctx: HandlerContext = { service, catalogs: async () => [agy, cat('claude')] };
+    const caps = body(await callTool(ctx, 'list_capabilities', { response_format: 'detailed' }));
+    assert.deepEqual(caps.providers.find((p: any) => p.name === 'agy').models.map((m: any) => m.id), ['claude-opus-5-5']);
+    assert.equal(caps.providers.find((p: any) => p.name === 'claude').available, true);
+    const started = await callTool(ctx, 'spawn_job', { mode: 'review', provider: 'agy', model: 'claude-opus-5-5', prompt: 'x' });
+    assert.equal(started.isError, undefined, text(started));
+    assert.deepEqual([seen[0]!.provider, seen[0]!.model], ['agy', 'claude-opus-5-5']);
+  } finally {
+    delete process.env.AGENT_SMITH_ALLOW_CLAUDE;
+  }
 });
