@@ -1,10 +1,12 @@
+import { claudeAllowed } from '../../../providers/claude-gate.ts';
 import { DEFAULT_TIMEOUT_MS, MAX_WATCHED_FILES } from '../../../forge/service.ts';
 import { MODES, MODE_PRESETS } from '../../../forge/modes.ts';
 import { EFFORTS as EFFORT_LIST } from '../../../pipeline/types.ts';
 import { LIVENESS_STATES } from '../../mod/hooks/stale.ts';
 import { EARLIER_TURNS_CAP } from './views.ts';
 
-export const PROVIDERS = ['agy', 'codex', 'opencode', 'claude', 'kimi'];
+/** Providers Claude may name. Provider claude needs AGENT_SMITH_ALLOW_CLAUDE=1 (see providers/claude-gate.ts). */
+export const PROVIDERS = ['agy', 'codex', 'opencode', ...(claudeAllowed() ? ['claude'] : []), 'kimi'];
 const EFFORTS: string[] = [...EFFORT_LIST];
 export const string = { type: 'string', minLength: 1 };
 export const FORMATS = ['concise', 'detailed'];

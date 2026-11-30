@@ -94,7 +94,7 @@ test('default (AGENT_SMITH_CONFIRM_UNRESTRICTED unset or not 1) launches restric
 
 test('no prompt for agy, for unrestricted false or absent, or for an inherited setting on follow_up', async () => {
   const h = harness({ caps: FORM, action: 'decline' });
-  for (const args of [{ ...spawnArgs, provider: 'agy' }, { ...spawnArgs, provider: 'kimi' }, { ...spawnArgs, unrestricted: false }, { mode: 'review', provider: 'claude', prompt: 'x' }]) {
+  for (const args of [{ ...spawnArgs, provider: 'agy' }, { ...spawnArgs, provider: 'kimi' }, { ...spawnArgs, unrestricted: false }, { mode: 'review', provider: 'opencode', prompt: 'x' }]) {
     const r = await callTool(h.ctx, 'spawn_job', args);
     assert.equal(r.isError, undefined, text(r));
   }
@@ -113,7 +113,7 @@ test('follow_up binds to the resolved workerId before elicitation, not the origi
       jobId: ref === 'Ada' && targetId === 'w-2222bbbb' ? 'job-2' : 'job-1',
       workerId: targetId,
       name: 'Ada',
-      provider: targetId === 'w-1111aaaa' ? 'codex' : 'claude',
+      provider: targetId === 'w-1111aaaa' ? 'codex' : 'opencode',
       cwd: repo,
       status: 'succeeded',
       mode: 'review',
@@ -190,7 +190,7 @@ test('spawn_job variants use the provider, model and effort resolved before batc
       asked.push(params.message);
       writeFileSync(cfgPath, JSON.stringify({
         aliases: {
-          a: { provider: 'claude', model: 'm-claude' },
+          a: { provider: 'opencode', model: 'm-oc' },
           b: { provider: 'codex', model: 'm-codex' },
         },
       }));
@@ -260,13 +260,13 @@ test('the prompt names an unnamed worker generically and asks only after validat
 });
 
 test('variants: one confirmation for the batch; a decline starts none', async () => {
-  const variants = [{ name: 'A', model: 'codex-alias' }, { name: 'B', model: 'claude-alias' }, { name: 'C', model: 'agy-alias' }];
+  const variants = [{ name: 'A', model: 'codex-alias' }, { name: 'B', model: 'oc-alias' }, { name: 'C', model: 'agy-alias' }];
   const writeAliases = (repo: string) => {
     mkdirSync(path.join(repo, '.agent-smith'), { recursive: true });
     writeFileSync(path.join(repo, '.agent-smith', 'models.json'), JSON.stringify({
       aliases: {
         'codex-alias': { provider: 'codex' },
-        'claude-alias': { provider: 'claude' },
+        'oc-alias': { provider: 'opencode' },
         'agy-alias': { provider: 'agy' },
       },
     }));
@@ -275,7 +275,7 @@ test('variants: one confirmation for the batch; a decline starts none', async ()
   writeAliases(h.repo);
   const r = await callTool(h.ctx, 'spawn_job', { mode: 'review', prompt: 'x', unrestricted: true, variants });
   assert.equal(r.isError, undefined, text(r));
-  assert.deepEqual(h.asked, [`Allow 2 workers (A: codex, B: claude) to run without approval prompts in ${h.repo}? It will be able to run any command.`]);
+  assert.deepEqual(h.asked, [`Allow 2 workers (A: codex, B: opencode) to run without approval prompts in ${h.repo}? It will be able to run any command.`]);
   assert.deepEqual(h.spawned.map(s => s.unrestricted), [true, true, true]);
   const declined = harness({ caps: FORM, action: 'decline' });
   writeAliases(declined.repo);
@@ -291,14 +291,14 @@ test('variants: resolves providers from models.json aliases and defaultProvider 
   }));
   const ctx: HandlerContext = {
     ...h.ctx,
-    catalogs: async () => [{ provider: 'claude', models: [], defaultModel: 'm', defaultEffort: 'low', defaultSource: 'harness-config', source: 'static', stale: false, verified: true }],
+    catalogs: async () => [{ provider: 'opencode', models: [], defaultModel: 'm', defaultEffort: 'low', defaultSource: 'harness-config', source: 'static', stale: false, verified: true }],
   };
   const r = await callTool(ctx, 'spawn_job', {
     mode: 'review', prompt: 'x', unrestricted: true,
     variants: [{ name: 'A', model: 'codex-alias' }, { name: 'B' }],
   });
   assert.equal(r.isError, undefined, text(r));
-  assert.deepEqual(h.asked, [`Allow 2 workers (A: codex, B: claude) to run without approval prompts in ${h.repo}? It will be able to run any command.`]);
+  assert.deepEqual(h.asked, [`Allow 2 workers (A: codex, B: opencode) to run without approval prompts in ${h.repo}? It will be able to run any command.`]);
   assert.deepEqual(h.spawned.map(s => s.unrestricted), [true, true]);
 
   const bad = await callTool(ctx, 'spawn_job', {
@@ -333,7 +333,7 @@ test('follow_up checks its target before asking: a worker with no saved conversa
 test('run_pipeline: asks once for unrestricted stages and refuses on decline without starting', async () => {
   const stages = [
     { name: 'impl', provider: 'codex', role: 'implement', prompt: 'x' },
-    { name: 'rev', provider: 'claude', role: 'review', prompt: 'y', dependsOn: ['impl'] },
+    { name: 'rev', provider: 'opencode', role: 'review', prompt: 'y', dependsOn: ['impl'] },
     { name: 'agy-step', provider: 'agy', role: 'moderate', prompt: 'z', dependsOn: ['rev'] },
   ];
   const declined = harness({ caps: FORM, action: 'decline' });
@@ -341,7 +341,7 @@ test('run_pipeline: asks once for unrestricted stages and refuses on decline wit
   assert.equal(r.isError, true, text(r));
   assert.equal(text(r), DECLINED_UNRESTRICTED);
   assert.deepEqual(declined.asked, [
-    `Allow 2 pipeline stages (impl: codex, rev: claude) to run without approval prompts in ${declined.repo}? It will be able to run any command.`,
+    `Allow 2 pipeline stages (impl: codex, rev: opencode) to run without approval prompts in ${declined.repo}? It will be able to run any command.`,
   ]);
   const pipelinesDir = path.join(declined.repo, '.agent-smith', 'pipelines');
   assert.equal(existsSync(pipelinesDir) ? readdirSync(pipelinesDir).length : 0, 0);

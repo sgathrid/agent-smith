@@ -60,10 +60,10 @@ test('mode enum rejects unknown modes', async () => {
 });
 
 test('list_capabilities reports catalogs, errors and modes without throwing', async () => {
-  const r = body(await callTool(ctxWith([cat('codex'), cat('claude', { models: [], error: 'boom', defaultSource: 'unknown', defaultModel: undefined })]), 'list_capabilities', { response_format: 'detailed' }));
-  const codex = r.providers.find((p: any) => p.name === 'codex'); const claude = r.providers.find((p: any) => p.name === 'claude');
+  const r = body(await callTool(ctxWith([cat('codex'), cat('opencode', { models: [], error: 'boom', defaultSource: 'unknown', defaultModel: undefined })]), 'list_capabilities', { response_format: 'detailed' }));
+  const codex = r.providers.find((p: any) => p.name === 'codex'); const oc = r.providers.find((p: any) => p.name === 'opencode');
   assert.equal(codex.available, true); assert.equal(codex.models[0].id, 'codex-m'); assert.equal(codex.defaultSource, 'harness-config');
-  assert.equal(claude.error, 'boom');
+  assert.equal(oc.error, 'boom');
   assert.equal(r.providers.find((p: any) => p.name === 'agy').available, false);
   assert.equal(r.warning, undefined);
   assert.deepEqual(r.modes.map((m: any) => m.name), ['implement', 'review', 'moderate', 'verify']);
@@ -98,7 +98,7 @@ test('default pipeline derives providers from installed catalogs', async () => {
   const one = await defaultMixedPipeline({ name: 'p', task: 't' }, async () => [cat('codex')]);
   assert.deepEqual(one.stages.map(s => s.provider), ['codex', 'codex', 'codex']);
   assert.equal(one.stages[0]!.model, 'codex-m'); assert.equal(one.stages[0]!.effort, 'high');
-  await assert.rejects(defaultMixedPipeline({ name: 'p', task: 't' }, async () => []), /No coding agent installed: install one of agy, codex, opencode, claude, kimi\./);
+  await assert.rejects(defaultMixedPipeline({ name: 'p', task: 't' }, async () => []), /No coding agent installed: install one of agy, codex, opencode, kimi\./);
   await assert.rejects(defaultMixedPipeline({ name: 'p', task: 't' }, async () => { throw new Error('cli crashed'); }), /discovery failed.*cli crashed/i);
 });
 
@@ -1030,4 +1030,19 @@ test('installed provider with failing model discovery stays available: true and 
     resetCatalogCacheForTest();
     rmSync(repo, { recursive: true, force: true });
   }
+});
+
+test('Claude is hidden and refused unless the user opts in', async () => {
+  const agy = cat('agy', { models: [{ id: 'gemini-4-neon', label: 'g', efforts: [] }, { id: 'claude-opus-5-5', label: 'c', efforts: [] }], defaultModel: 'claude-opus-5-5' });
+  const oc = cat('opencode', { models: [{ id: 'opencode/claude-sonnet-5-5', label: 's', efforts: [] }, { id: 'openai/gpt-5', label: 'g', efforts: [] }] });
+  const r = body(await callTool(ctxWith([agy, oc, cat('claude')]), 'list_capabilities', { response_format: 'detailed' }));
+  assert.deepEqual(r.providers.map((p: any) => p.name).sort(), ['agy', 'codex', 'kimi', 'opencode']);
+  const listed = r.providers.flatMap((p: any) => p.models.map((m: any) => m.id));
+  assert.ok(!listed.some((id: string) => id.includes('claude')), listed.join(', '));
+  assert.equal(r.providers.find((p: any) => p.name === 'agy').defaultModel, undefined);
+  for (const def of TOOL_DEFS) assert.ok(!JSON.stringify(def.inputSchema).includes('"claude"'), def.name);
+  const pipeline = await callTool(ctxWith([agy]), 'run_pipeline', { spec: { name: 'p', stages: [{ name: 'impl', provider: 'agy', model: 'claude-opus-5-5', prompt: 'x' }] } });
+  assert.equal(pipeline.isError, true);
+  assert.match(text(pipeline), /stage 'impl': model "claude-opus-5-5" on agy is not available/);
+  assert.match(text(await callTool(ctxWith([agy]), 'spawn_job', { mode: 'review', provider: 'claude', prompt: 'x' })), /provider must be one of/);
 });

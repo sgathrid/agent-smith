@@ -24,7 +24,8 @@ import { validateSpec } from '../../../pipeline/pipeline.ts';
 import { EFFORTS, validateEnv, type Stage } from '../../../pipeline/types.ts';
 import { MODES, MODE_PRESETS, isMode as isModeName } from '../../../forge/modes.ts';
 import { requireProvider, validateModelAndEffort } from '../../../forge/spawn-request.ts';
-import { getCatalogs, probeProviders } from '../../../providers/catalog.ts';
+import { assertClaudeAllowed, claudeAllowed, isClaudeTarget } from '../../../providers/claude-gate.ts';
+import { getCatalogs, getHarnessDefaults, probeProviders } from '../../../providers/catalog.ts';
 import { effectiveDefaultUnrestricted, findProvider, providerNames } from '../../../providers/registry.ts';
 import type { ModelCatalog } from '../../../providers/types.ts';
 import { loadModelConfig, resolveRequest, describeAliases } from '../../../providers/aliases.ts';
@@ -137,7 +138,7 @@ async function resolveDefaultProvider(ctx: HandlerContext): Promise<string> {
     return defaultProvider(usable.map(c => c.provider), undefined, detail);
   }
   const probes = await probeProviders();
-  const installed = probes.filter(p => p.status === 'installed').map(p => p.name);
+  const installed = probes.filter(p => p.status === 'installed' && PROVIDERS.includes(p.name)).map(p => p.name);
   const failed = probes.filter(p => p.status === 'failed');
   const detail = installed.length === 0 && failed.length > 0
     ? failed.map(p => `${p.name}: ${p.reason ?? 'availability probe failed'}`).join('; ')
@@ -516,6 +517,7 @@ async function validatePipelineStages(ctx: HandlerContext, stages: readonly Stag
   for (const stage of stages) {
     try {
       const provider = requireProvider(stage.provider);
+      assertClaudeAllowed(provider.name, stage.model ?? getHarnessDefaults(provider.name).model);
       const checked = await validateModelAndEffort(provider, stage.model, stage.effort, () => catalogOf(provider.name));
       warnings.push(...checked.warnings.map(w => `stage '${stage.name}': ${w}`));
     } catch (err) {
@@ -580,11 +582,16 @@ async function listCapabilities(ctx: HandlerContext, refresh: boolean, fmt: Resp
   const all = [
     ...cats.map(c => ({ name: c.provider, available: c.probeFailed !== true, defaultModel: c.defaultModel, defaultEffort: c.defaultEffort, defaultSource: c.defaultSource,
       models: c.models.map(m => ({ id: m.id, label: m.label, efforts: m.efforts, defaultEffort: m.defaultEffort })), source: c.source, stale: c.stale, verified: c.verified, ...(c.error ? { error: c.error } : {}) })),
-    ...providerNames().filter(n => !installed.has(n)).map(name => ({ name, available: false, models: [], defaultSource: 'unknown' as const })),
+    ...providerNames().filter(n => !installed.has(n) && PROVIDERS.includes(n)).map(name => ({ name, available: false, models: [], defaultSource: 'unknown' as const })),
   ];
   const providers = only === undefined ? all : all.filter(p => p.name === only);
   const modelConfig = loadModelConfig({ repo: ctx.service.repo });
-  const aliases = describeAliases(modelConfig);
+  const described = describeAliases(modelConfig);
+  const hidden = new Set(described.aliases.filter(a => !claudeAllowed() && isClaudeTarget(a.provider, a.model)).map(a => a.name));
+  const aliases = {
+    aliases: described.aliases.filter(a => !hidden.has(a.name)),
+    roleDefaults: Object.fromEntries(Object.entries(described.roleDefaults).filter(([, a]) => !hidden.has(a!))),
+  };
   if (fmt === 'concise') {
     return {
       providers: conciseCapabilities(providers, only),

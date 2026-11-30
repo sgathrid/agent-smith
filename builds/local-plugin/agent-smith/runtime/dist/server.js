@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import process$1 from'node:process';import {randomUUID,randomBytes}from'node:crypto';import {readFileSync,existsSync,statSync,rmSync,writeFileSync,mkdirSync,linkSync,unlinkSync,renameSync,readdirSync}from'node:fs';import path from'node:path';import {l as livenessOf,L as LIVENESS_STATES,w as waitForChange,c as claimMarkerPath}from'./chunk-stale.js';import {f as failedReason,E as EFFORTS$1,M as MAX_WATCHED_FILES,v as validateEnv,g as getCatalogs,l as launchPipeline,c as continuationModelAndEffort,r as requireProvider,a as validateModelAndEffort,p as probeProviders,F as ForgeService}from'./chunk-service.js';import {j as jobSummary,i as isTerminalStatus,h as hasTeam,t as teamCounts,c as classify,M as MODES$1,a as MODE_PRESETS,D as DEFAULT_TIMEOUT_MS,b as inheritContinuedProviders,S as STAGE_PROMPTS,v as validateSpec,s as startPipeline,r as readPipeline,m as missingPipelineError,d as jobDir,e as jobFile,F as FILES,f as readAcceptance,g as cancelPipeline,k as isWorkerIdle,p as providerNames,l as findProvider,n as effectiveDefaultUnrestricted,o as isMode,q as isTerminalForgeStatus}from'./chunk-normalize.js';import os from'node:os';import {execFile}from'node:child_process';import'node:url';import'node:timers/promises';import'node:fs/promises';import'node:readline';//#region rolldown:runtime
+import process$1 from'node:process';import {randomUUID,randomBytes}from'node:crypto';import {readFileSync,existsSync,statSync,rmSync,writeFileSync,mkdirSync,linkSync,unlinkSync,renameSync,readdirSync}from'node:fs';import path from'node:path';import {l as livenessOf,L as LIVENESS_STATES,w as waitForChange,c as claimMarkerPath}from'./chunk-stale.js';import {f as failedReason,c as claudeAllowed,E as EFFORTS$1,M as MAX_WATCHED_FILES,v as validateEnv,g as getCatalogs,a as visibleCatalog,l as launchPipeline,b as continuationModelAndEffort,r as requireProvider,d as assertClaudeAllowed,e as getHarnessDefaults,h as validateModelAndEffort,i as isClaudeTarget,p as probeProviders,F as ForgeService}from'./chunk-service.js';import {j as jobSummary,i as isTerminalStatus,h as hasTeam,t as teamCounts,c as classify,M as MODES$1,a as MODE_PRESETS,D as DEFAULT_TIMEOUT_MS,b as inheritContinuedProviders,S as STAGE_PROMPTS,v as validateSpec,s as startPipeline,r as readPipeline,m as missingPipelineError,d as jobDir,e as jobFile,F as FILES,f as readAcceptance,g as cancelPipeline,k as isWorkerIdle,p as providerNames,l as findProvider,n as effectiveDefaultUnrestricted,o as isMode,q as isTerminalForgeStatus}from'./chunk-normalize.js';import os from'node:os';import {execFile}from'node:child_process';import'node:url';import'node:timers/promises';import'node:fs/promises';import'node:readline';//#region rolldown:runtime
 var __create = Object.create;
 var __defProp = Object.defineProperty;
 var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
@@ -25522,7 +25522,8 @@ function commonEfforts(lists) {
         if (best === undefined || entry.n > best.n)
             best = entry;
     return best?.list;
-}const PROVIDERS = ['agy', 'codex', 'opencode', 'claude', 'kimi'];
+}/** Providers Claude may name. Provider claude needs AGENT_SMITH_ALLOW_CLAUDE=1 (see providers/claude-gate.ts). */
+const PROVIDERS = ['agy', 'codex', 'opencode', ...(claudeAllowed() ? ['claude'] : []), 'kimi'];
 const EFFORTS = [...EFFORTS$1];
 const string = { type: 'string', minLength: 1 };
 const FORMATS = ['concise', 'detailed'];
@@ -25839,7 +25840,7 @@ async function discoverCatalogs(ctx, refresh = false) {
         const failedAll = catalogs.length === 1 && catalogs[0]?.provider === '*' ? catalogs[0] : undefined;
         if (failedAll)
             return { catalogs: [], error: failedAll.error ?? 'provider discovery failed' };
-        return { catalogs };
+        return { catalogs: catalogs.flatMap(c => visibleCatalog(c) ?? []) };
     }
     catch (err) {
         return { catalogs: [], error: err instanceof Error ? err.message : String(err) };
@@ -25971,7 +25972,7 @@ async function resolveDefaultProvider(ctx) {
         return defaultProvider(usable.map(c => c.provider), undefined, detail);
     }
     const probes = await probeProviders();
-    const installed = probes.filter(p => p.status === 'installed').map(p => p.name);
+    const installed = probes.filter(p => p.status === 'installed' && PROVIDERS.includes(p.name)).map(p => p.name);
     const failed = probes.filter(p => p.status === 'failed');
     const detail = installed.length === 0 && failed.length > 0
         ? failed.map(p => `${p.name}: ${p.reason ?? 'availability probe failed'}`).join('; ')
@@ -26382,6 +26383,7 @@ async function validatePipelineStages(ctx, stages) {
     for (const stage of stages) {
         try {
             const provider = requireProvider(stage.provider);
+            assertClaudeAllowed(provider.name, stage.model ?? getHarnessDefaults(provider.name).model);
             const checked = await validateModelAndEffort(provider, stage.model, stage.effort, () => catalogOf(provider.name));
             warnings.push(...checked.warnings.map(w => `stage '${stage.name}': ${w}`));
         }
@@ -26451,11 +26453,16 @@ async function listCapabilities(ctx, refresh, fmt, only) {
     const all = [
         ...cats.map(c => ({ name: c.provider, available: c.probeFailed !== true, defaultModel: c.defaultModel, defaultEffort: c.defaultEffort, defaultSource: c.defaultSource,
             models: c.models.map(m => ({ id: m.id, label: m.label, efforts: m.efforts, defaultEffort: m.defaultEffort })), source: c.source, stale: c.stale, verified: c.verified, ...(c.error ? { error: c.error } : {}) })),
-        ...providerNames().filter(n => !installed.has(n)).map(name => ({ name, available: false, models: [], defaultSource: 'unknown' })),
+        ...providerNames().filter(n => !installed.has(n) && PROVIDERS.includes(n)).map(name => ({ name, available: false, models: [], defaultSource: 'unknown' })),
     ];
     const providers = only === undefined ? all : all.filter(p => p.name === only);
     const modelConfig = loadModelConfig({ repo: ctx.service.repo });
-    const aliases = describeAliases(modelConfig);
+    const described = describeAliases(modelConfig);
+    const hidden = new Set(described.aliases.filter(a => !claudeAllowed() && isClaudeTarget(a.provider, a.model)).map(a => a.name));
+    const aliases = {
+        aliases: described.aliases.filter(a => !hidden.has(a.name)),
+        roleDefaults: Object.fromEntries(Object.entries(described.roleDefaults).filter(([, a]) => !hidden.has(a))),
+    };
     if (fmt === 'concise') {
         return {
             providers: conciseCapabilities(providers, only),
@@ -27297,8 +27304,7 @@ function createSmithServer(context, options) {
         return (pending ?? result);
     });
     return server;
-}const INSTRUCTIONS = 'Agent Smith runs work on external coding agents: codex, agy, opencode, kimi and claude. ' +
-    'Ask the user before using provider claude; a native subagent usually does the same work. ' +
+}const INSTRUCTIONS = `Agent Smith runs work on external coding agents: ${PROVIDERS.join(', ')}. ` +
     'Address a worker by its name: follow_up sends it the next message; steer redirects it now. ' +
     'The worker sees a short brief with its cwd, your context, its mode and your checks. Checks run ' +
     "when the worker succeeds and decide acceptance; the worker's report is a claim and untrusted " +

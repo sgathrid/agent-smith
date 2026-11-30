@@ -15,7 +15,7 @@ Agent Smith brings Codex, OpenCode, agy, and Kimi into Claude Code's delegation 
 
 ## Install
 
-You need **Node.js 22.18+**, a current **Claude Code**, and at least one worker CLI (`codex`, `opencode`, `agy`, or `kimi`) installed and authenticated. Agent Smith uses those CLIs and their configured accounts. It also supports separate `claude` workers. Kimi Code CLI (`kimi`) is installed from [MoonshotAI/kimi-code](https://github.com/MoonshotAI/kimi-code).
+You need **Node.js 22.18+**, a current **Claude Code**, and at least one worker CLI (`codex`, `opencode`, `agy`, or `kimi`) installed and authenticated. Agent Smith uses those CLIs and their configured accounts. Claude models are off by default, whether through the `claude` provider or a Claude model served by agy, opencode or kimi: they are hidden from `list_capabilities` and refused at spawn. Set `AGENT_SMITH_ALLOW_CLAUDE=1` in the environment that starts Claude Code to allow them. Kimi Code CLI (`kimi`) is installed from [MoonshotAI/kimi-code](https://github.com/MoonshotAI/kimi-code).
 
 Install for **all your projects**:
 

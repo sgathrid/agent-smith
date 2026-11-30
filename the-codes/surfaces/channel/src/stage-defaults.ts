@@ -3,6 +3,7 @@ import { STAGE_PROMPTS } from '../../../forge/modes.ts';
 import { getCatalogs } from '../../../providers/catalog.ts';
 import { resolveRequest, type ModelConfig } from '../../../providers/aliases.ts';
 import type { ModelCatalog } from '../../../providers/types.ts';
+import { visibleCatalog } from '../../../providers/claude-gate.ts';
 import type { Effort, PipelineSpec, Stage } from '../../../pipeline/types.ts';
 import { PROVIDERS } from './tool-defs.ts';
 
@@ -16,7 +17,7 @@ export async function discoverCatalogs(ctx: { catalogs?: CatalogSource }, refres
     const catalogs = await (ctx.catalogs ?? (() => getCatalogs({ refresh })))();
     const failedAll = catalogs.length === 1 && catalogs[0]?.provider === '*' ? catalogs[0] : undefined;
     if (failedAll) return { catalogs: [], error: failedAll.error ?? 'provider discovery failed' };
-    return { catalogs };
+    return { catalogs: catalogs.flatMap(c => visibleCatalog(c) ?? []) };
   } catch (err) {
     return { catalogs: [], error: err instanceof Error ? err.message : String(err) };
   }
