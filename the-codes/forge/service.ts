@@ -60,6 +60,7 @@ import {
   checkAgainstCatalog, validateModelAndEffort, resolveTimeoutMs, ENV_KEYS_FILE, modeError, requireProvider, turnStartInput,
   type FollowUpRequest, type MessageAck, type SpawnAck, type SpawnRequest, type SteerRequest, type TrackedSpawn, type TurnSpec,
 } from './spawn-request.ts';
+import { assertClaudeAllowed, visibleCatalog } from '../providers/claude-gate.ts';
 import { toSummary, type JobDetail, type JobSummary, type ListFilter } from './summary.ts';
 import {
   appendSteerEntry, buildSteeredPrompt, discardedWarning, notSentWarning, undeliveredEntries, liveDeliverable, liveMessageText, readConsumedCount, readDiscardCut,
@@ -325,7 +326,8 @@ export class ForgeService {
       const warm = this.catalogWarm;
       const all = await Promise.race([warm ?? this.catalogSource([provider]), timeout]);
       if (all !== undefined) this.catalogSeen = true;
-      return all?.find((c) => c.provider === provider) ?? (warm === undefined ? all?.[0] : undefined);
+      const found = all?.find((c) => c.provider === provider) ?? (warm === undefined ? all?.[0] : undefined);
+      return found === undefined ? undefined : visibleCatalog(found);
     } catch {
       return undefined;
     } finally {
@@ -372,6 +374,7 @@ export class ForgeService {
     const unrestrictedRequested = request.unrestricted;
     const unrestricted = effectiveUnrestricted(provider, unrestrictedRequested);
     const warnings: string[] = [];
+    assertClaudeAllowed(provider.name, request.model ?? this.harnessDefaults(provider.name).model);
     const checked = await validateModelAndEffort(
       provider,
       request.model,
@@ -1358,6 +1361,7 @@ export class ForgeService {
       undefined,
       this.harnessDefaults(head.provider).model,
     );
+    assertClaudeAllowed(head.provider, ackModel);
     if (provider !== null) {
       const checked = await validateModelAndEffort(
         provider,
@@ -1441,6 +1445,7 @@ export class ForgeService {
       undefined,
       this.harnessDefaults(head.provider).model,
     );
+    assertClaudeAllowed(head.provider, effectiveModel);
     if (checkCatalog && (effectiveModel !== undefined || (effectiveEffort !== undefined && provider?.supportsEffort !== false))) {
       warnings.push(...checkAgainstCatalog(head.provider, effectiveModel, effectiveEffort, catalog));
     }

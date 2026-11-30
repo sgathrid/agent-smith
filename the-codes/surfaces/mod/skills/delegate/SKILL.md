@@ -1,6 +1,6 @@
 ---
 name: delegate
-description: Delegate a task to a named external Codex, OpenCode, agy, Kimi, or Claude harness worker using Agent Smith, brief it with context, workspace and acceptance checks, and verify what it reports. Use when asked for an external worker, another model's view, or a follow-up to an earlier worker.
+description: Delegate a task to a named external Codex, OpenCode, agy or Kimi harness worker using Agent Smith, brief it with context, workspace and acceptance checks, and verify what it reports. Use when asked for an external worker, another model's view, or a follow-up to an earlier worker.
 ---
 
 Agent Smith runs work on external coding agents through this plugin's MCP tools.

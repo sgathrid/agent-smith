@@ -11,6 +11,8 @@ import { taskTitle } from '../forge/format.ts';
 import { STAGE_PROMPTS } from '../forge/modes.ts';
 import { startPipeline, cancelPipeline, pipelineRecordPath, readPipeline, writePipelineRecord } from '../forge/execute.ts';
 import { EFFORTS, type PipelineRun, type PipelineSpec, type Stage } from '../pipeline/types.ts';
+import { getHarnessDefaults } from '../providers/catalog.ts';
+import { allowedProviders, assertClaudeAllowed } from '../providers/claude-gate.ts';
 import { detectAvailable, missingProviders } from '../providers/registry.ts';
 import { allLadders } from './ladders.ts';
 import { EXIT, UsageError } from './common.ts';
@@ -77,7 +79,8 @@ function singleStageSpec(args: RunArgs, repo: string): PipelineSpec {
 
 /** The only installed provider; with none or several, a usage error naming what is installed. */
 async function soleProvider(): Promise<string> {
-  const installed = (await detectAvailable()).filter((p) => p.available).map((p) => p.name);
+  const allowedSet = new Set(allowedProviders());
+  const installed = (await detectAvailable()).filter((p) => p.available && allowedSet.has(p.name)).map((p) => p.name);
   if (installed.length === 1) return installed[0]!;
   throw new UsageError(installed.length === 0 ? 'no coding agent installed' : `--provider is required: installed are ${installed.join(', ')}`);
 }
@@ -120,6 +123,14 @@ export async function cmdRun(args: RunArgs): Promise<number> {
   if (unknown.length > 0) {
     process.stderr.write(`agent-smith: no adapter for provider(s): ${unknown.join(', ')}\n`);
     return EXIT.usage;
+  }
+  for (const stage of spec.stages) {
+    try {
+      assertClaudeAllowed(stage.provider, stage.model ?? getHarnessDefaults(stage.provider).model);
+    } catch (err) {
+      process.stderr.write(`agent-smith: ${err instanceof Error ? err.message : String(err)}\n`);
+      return EXIT.usage;
+    }
   }
   const unavailable = (await detectAvailable()).filter((entry) => required.includes(entry.name) && !entry.available);
   if (unavailable.length > 0) {

@@ -32,6 +32,7 @@ const child = spawn(process.execPath, ['--test', '--test-timeout=300000', '--exp
   env: {
     ...process.env,
     TMPDIR: root, TMP: root, TEMP: root,
+    AGENT_SMITH_ALLOW_CLAUDE: '',
     AGENT_SMITH_GIT_TIMEOUT_MS: process.env.AGENT_SMITH_GIT_TIMEOUT_MS ?? '60000',
     AGENT_SMITH_PROBE_TIMEOUT_MS: process.env.AGENT_SMITH_PROBE_TIMEOUT_MS ?? '60000',
   },
