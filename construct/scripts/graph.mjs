@@ -3,7 +3,8 @@
 // Usage:
 //   node graph.mjs --diff [base] [--fan-in <n>] [--json]
 //   node graph.mjs --owners <term> [term2 ...] [--json]
-//   node graph.mjs --impact <file> [file2 ...] [--json]
+//   node graph.mjs --impact <file> [file2 ...] [--all] [--json]
+//   node graph.mjs --cycles [--json]
 import { readFileSync, readdirSync, existsSync, realpathSync } from 'node:fs';
 import { join, extname, posix, resolve, relative } from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -44,6 +45,8 @@ export function isTestFile(file) {
     || /_test\.py$/.test(base)
     || base === 'tests.rs';
 }
+
+const STOP_TOKENS = new Set(['is', 'to', 'on', 'in', 'of', 'by', 'at', 'or', 'as', 'no', 'do', 'go']);
 
 function tokenize(str) {
   return str
@@ -380,11 +383,43 @@ export function moduleOf(file, root = null, cache = null) {
   return res;
 }
 
+export function findCycles(graph) {
+  const scc = tarjanScc(graph);
+  const members = new Map();
+  for (const [n, id] of scc) {
+    if (!members.has(id)) members.set(id, new Set());
+    members.get(id).add(n);
+  }
+  const seen = new Set();
+  const cycles = [];
+  for (const [u, targets] of graph) {
+    for (const v of targets) {
+      if (u === v) {
+        const key = `${u} -> ${u}`;
+        if (!seen.has(key)) { seen.add(key); cycles.push([u, u]); }
+        continue;
+      }
+      if (scc.get(u) !== scc.get(v)) continue;
+      const path = shortestPath(graph, v, u, members.get(scc.get(u)));
+      if (!path) continue;
+      const cyc = canonicalCycle(path);
+      const key = cyc.join(' -> ');
+      if (!seen.has(key)) { seen.add(key); cycles.push(cyc); }
+    }
+  }
+  return cycles.sort((a, b) => a.join(' -> ').localeCompare(b.join(' -> ')));
+}
+
 export function diffGraphs(baseGraph, currGraph, changedFiles, fanInThreshold = 5, root = null, hubGraph = currGraph) {
   const modCache = new Map();
   const mod = (f) => moduleOf(f, root, modCache);
   const baseScc = tarjanScc(baseGraph);
   const currScc = tarjanScc(currGraph);
+  const baseSccMembers = new Map();
+  for (const [n, id] of baseScc) {
+    if (!baseSccMembers.has(id)) baseSccMembers.set(id, new Set());
+    baseSccMembers.get(id).add(n);
+  }
   const sccMembers = new Map();
   for (const [n, id] of currScc) {
     if (!sccMembers.has(id)) sccMembers.set(id, new Set());
@@ -408,6 +443,27 @@ export function diffGraphs(baseGraph, currGraph, changedFiles, fanInThreshold = 
       const cyc = canonicalCycle(path);
       const key = cyc.join(' -> ');
       if (!seenCycles.has(key)) { seenCycles.add(key); newCycles.push(cyc); }
+    }
+  }
+
+  const seenResolved = new Set();
+  const resolvedCycles = [];
+  for (const [u, targets] of baseGraph) {
+    for (const v of targets) {
+      if (u === v) {
+        if (!currGraph.get(u)?.has(u)) {
+          const key = `${u} -> ${u}`;
+          if (!seenResolved.has(key)) { seenResolved.add(key); resolvedCycles.push([u, u]); }
+        }
+        continue;
+      }
+      if (baseScc.get(u) !== baseScc.get(v)) continue;
+      if (currScc.has(u) && currScc.get(u) === currScc.get(v)) continue;
+      const path = shortestPath(baseGraph, v, u, baseSccMembers.get(baseScc.get(u)));
+      if (!path) continue;
+      const cyc = canonicalCycle(path);
+      const key = cyc.join(' -> ');
+      if (!seenResolved.has(key)) { seenResolved.add(key); resolvedCycles.push(cyc); }
     }
   }
 
@@ -458,7 +514,7 @@ export function diffGraphs(baseGraph, currGraph, changedFiles, fanInThreshold = 
   }
   hubs.sort((a, b) => b.dependents - a.dependents || a.file.localeCompare(b.file));
 
-  return { newCycles, newCrossModuleEdges, hubs };
+  return { newCycles, resolvedCycles, newCrossModuleEdges, hubs };
 }
 
 function readGitBatch(root, ref, files) {
@@ -501,7 +557,7 @@ export function runDiff(cwd, baseArg, fanInThreshold = 5) {
         baseRef = 'HEAD~1';
         for (const f of git(root, ['diff', '--name-only', 'HEAD~1', 'HEAD']).split('\n').filter(Boolean)) changed.add(toPosix(f));
       } catch {
-        return { base: null, changedCount: 0, newCycles: [], newCrossModuleEdges: [], hubs: [] };
+        return { base: null, changedCount: 0, newCycles: [], resolvedCycles: [], newCrossModuleEdges: [], hubs: [] };
       }
     }
   }
@@ -573,7 +629,9 @@ export function findImpact(root, rawFiles) {
 }
 
 export function findOwners(root, terms, limit = 15) {
-  const needles = [...new Set(terms.flatMap(tokenize))];
+  const rawNeedles = [...new Set(terms.flatMap(tokenize))];
+  const filtered = rawNeedles.filter((t) => !(t.length <= 2 && STOP_TOKENS.has(t)));
+  const needles = filtered.length ? filtered : rawNeedles;
   if (!needles.length) return [];
   const files = scanFiles(root);
   const results = [];
@@ -621,12 +679,16 @@ export function findOwners(root, terms, limit = 15) {
 }
 
 function formatDiff(res) {
-  const { newCycles, newCrossModuleEdges, hubs } = res;
-  if (!newCycles.length && !newCrossModuleEdges.length && !hubs.length) return 'clean';
+  const { newCycles, resolvedCycles = [], newCrossModuleEdges, hubs } = res;
+  if (!newCycles.length && !resolvedCycles.length && !newCrossModuleEdges.length && !hubs.length) return 'clean';
   const lines = [];
   if (newCycles.length) {
     lines.push(`new cycles (${newCycles.length}):`);
     for (const c of newCycles) lines.push(`  ${c.join(' -> ')}`);
+  }
+  if (resolvedCycles.length) {
+    lines.push(`resolved cycles (${resolvedCycles.length}):`);
+    for (const c of resolvedCycles) lines.push(`  ${c.join(' -> ')}`);
   }
   if (newCrossModuleEdges.length) {
     lines.push(`new cross-module edges (${newCrossModuleEdges.length}):`);
@@ -664,19 +726,26 @@ function formatOwners(matches, total = matches.length) {
   return lines.join('\n');
 }
 
-function formatImpact(entries) {
+function formatCycles(cycles) {
+  if (!cycles.length) return 'clean';
+  const lines = [`cycles (${cycles.length}):`];
+  for (const c of cycles) lines.push(`  ${c.join(' -> ')}`);
+  return lines.join('\n');
+}
+
+function formatImpact(entries, showAll = false) {
   if (entries.every((e) => e.transitiveCount === 0)) return 'clean';
   const lines = [];
   for (const e of entries) {
     if (e.transitiveCount === 0) { lines.push(`${e.file} (0 dependents)`); continue; }
     lines.push(`${e.file} (${e.direct.length} direct, ${e.twoHop.length} 2-hop, ${e.transitiveCount} transitive)`);
     if (e.direct.length) {
-      const shown = e.direct.slice(0, 8);
+      const shown = showAll ? e.direct : e.direct.slice(0, 20);
       const more = e.direct.length > shown.length ? `, +${e.direct.length - shown.length} more` : '';
       lines.push(`  direct: ${shown.join(', ')}${more}`);
     }
     if (e.twoHop.length) {
-      const shown = e.twoHop.slice(0, 6);
+      const shown = showAll ? e.twoHop : e.twoHop.slice(0, 6);
       const more = e.twoHop.length > shown.length ? `, +${e.twoHop.length - shown.length} more` : '';
       lines.push(`  2-hop: ${shown.join(', ')}${more}`);
     }
@@ -687,23 +756,25 @@ function formatImpact(entries) {
 function main() {
   const args = process.argv.slice(2);
   if (args.includes('--help') || args.includes('-h')) {
-    console.log('Usage:\n  node graph.mjs --diff [base] [--fan-in <n>] [--json]\n  node graph.mjs --owners <term> [term2 ...] [--json]\n  node graph.mjs --impact <file> [file2 ...] [--json]');
+    console.log('Usage:\n  node graph.mjs --diff [base] [--fan-in <n>] [--json]\n  node graph.mjs --owners <term> [term2 ...] [--json]\n  node graph.mjs --impact <file> [file2 ...] [--all] [--json]\n  node graph.mjs --cycles [--json]');
     process.exit(0);
   }
-  let mode = null, baseArg = null, json = false, fanIn = 5, cwd = process.cwd();
+  let mode = null, baseArg = null, json = false, showAll = false, fanIn = 5, cwd = process.cwd();
   const terms = [];
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     if (a === '--json') json = true;
+    else if (a === '--all') showAll = true;
     else if (a === '--fan-in') { fanIn = Number(args[++i]); if (!Number.isInteger(fanIn) || fanIn < 1) { console.error('--fan-in requires a positive integer'); process.exit(1); } }
     else if (a === '--cwd') { cwd = resolve(args[++i] || ''); }
     else if (a === '--diff') { mode = 'diff'; if (args[i + 1] && !args[i + 1].startsWith('-')) baseArg = args[++i]; }
+    else if (a === '--cycles') { mode = 'cycles'; }
     else if (a === '--owners') { mode = 'owners'; while (args[i + 1] && !args[i + 1].startsWith('-')) terms.push(args[++i]); }
     else if (a === '--impact') { mode = 'impact'; while (args[i + 1] && !args[i + 1].startsWith('-')) terms.push(args[++i]); }
     else { console.error(`Unknown argument: ${a}`); process.exit(1); }
   }
   if (!mode || ((mode === 'owners' || mode === 'impact') && !terms.length)) {
-    console.error('Specify --diff [base], --owners <term> [term2 ...], or --impact <file> [file2 ...]');
+    console.error('Specify --diff [base], --owners <term> [term2 ...], --impact <file> [file2 ...], or --cycles');
     process.exit(1);
   }
   try {
@@ -713,13 +784,16 @@ function main() {
     } else {
       let root = cwd;
       try { root = git(cwd, ['rev-parse', '--show-toplevel']).trim(); } catch {}
-      if (mode === 'owners') {
+      if (mode === 'cycles') {
+        const cycles = findCycles(buildGraph(root, scanFiles(root), { includeTypeOnly: false }));
+        console.log(json ? JSON.stringify(cycles, null, 2) : formatCycles(cycles));
+      } else if (mode === 'owners') {
         const allMatches = findOwners(root, terms, Infinity);
         const shown = allMatches.slice(0, 15);
         console.log(json ? JSON.stringify(shown, null, 2) : formatOwners(shown, allMatches.length));
       } else {
         const entries = findImpact(root, terms);
-        console.log(json ? JSON.stringify(entries, null, 2) : formatImpact(entries));
+        console.log(json ? JSON.stringify(entries, null, 2) : formatImpact(entries, showAll));
       }
     }
   } catch (err) {

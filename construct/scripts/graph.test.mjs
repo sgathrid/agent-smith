@@ -43,6 +43,22 @@ describe('graph.mjs --diff', () => {
       const res = runDiff(dir, null, 5);
       assert.equal(res.newCycles.length, 1);
       assert.deepEqual(res.newCycles[0], ['src/a.ts', 'src/b.ts', 'src/c.ts', 'src/a.ts']);
+      assert.equal(res.resolvedCycles.length, 0);
+
+      // Now break the pre-existing x <-> y cycle and verify resolvedCycles + --cycles
+      writeFiles(dir, { 'src/old/y.ts': 'export const y = 1;\n' });
+      const res2 = runDiff(dir, null, 5);
+      assert.equal(res2.resolvedCycles.length, 1);
+      assert.deepEqual(res2.resolvedCycles[0], ['src/old/x.ts', 'src/old/y.ts', 'src/old/x.ts']);
+
+      const cycOut = execFileSync(process.execPath, [GRAPH_BIN, '--cwd', dir, '--cycles'], { encoding: 'utf8' }).trim();
+      assert.ok(cycOut.includes('cycles (1):'));
+      assert.ok(cycOut.includes('src/a.ts -> src/b.ts -> src/c.ts -> src/a.ts'));
+
+      // Break remaining cycle too -> --cycles prints clean
+      writeFiles(dir, { 'src/c.ts': 'export const c = 1;\n' });
+      const cleanCyc = execFileSync(process.execPath, [GRAPH_BIN, '--cwd', dir, '--cycles'], { encoding: 'utf8' }).trim();
+      assert.equal(cleanCyc, 'clean');
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -238,6 +254,22 @@ describe('graph.mjs --owners', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('drops short stop-tokens from multi-token queries like isTerminal', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'construct-owners-stop-'));
+    try {
+      writeFiles(dir, {
+        'src/format.ts': 'export function isTerminal() {}\n',
+        'src/version.ts': 'export function isNewer() {}\n',
+        'src/model.ts': 'export function isClaudeModel() {}\n',
+        'src/time.ts': 'export function nowIso() {}\n',
+      });
+      const matches = findOwners(dir, ['isTerminal']);
+      assert.deepEqual(matches.map((m) => m.file), ['src/format.ts']);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('multi-language import parsing', () => {
@@ -340,6 +372,17 @@ describe('graph.mjs --impact and package-root grouping', () => {
 
       const leafOut = execFileSync(process.execPath, [GRAPH_BIN, '--impact', 'src/app.ts'], { cwd: dir, encoding: 'utf8' }).trim();
       assert.equal(leafOut, 'clean');
+
+      // >8 direct callers shown without truncation by default (up to 20); --all shows >20
+      const many = { 'src/hub.ts': 'export const h = 1;\n' };
+      for (let i = 1; i <= 22; i++) many[`src/c${String(i).padStart(2, '0')}.ts`] = "import { h } from './hub';\nexport const c = h;\n";
+      writeFiles(dir, many);
+      const defaultOut = execFileSync(process.execPath, [GRAPH_BIN, '--impact', 'src/hub.ts'], { cwd: dir, encoding: 'utf8' }).trim();
+      assert.ok(defaultOut.includes('src/c10.ts'));
+      assert.ok(defaultOut.includes('+2 more'));
+      const allOut = execFileSync(process.execPath, [GRAPH_BIN, '--impact', 'src/hub.ts', '--all'], { cwd: dir, encoding: 'utf8' }).trim();
+      assert.ok(allOut.includes('src/c22.ts'));
+      assert.ok(!allOut.includes('more'));
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
