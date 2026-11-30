@@ -25866,6 +25866,29 @@ function defaultProvider(installed, onMany, discoveryError) {
     }
     return installed[0];
 }
+function allowedRoleDefault(mode, modelConfig) {
+    if (!modelConfig)
+        return undefined;
+    const rd = resolveRequest({ mode }, modelConfig);
+    if (rd.source !== 'roleDefault' || !rd.provider)
+        return undefined;
+    return claudeAllowed() || !isClaudeTarget(rd.provider, rd.model) ? rd : undefined;
+}
+function buildDefaultStage(input, name, extra, usable, installed, effectiveError) {
+    const rd = allowedRoleDefault(name, input.modelConfig);
+    if (rd?.provider) {
+        return { name, provider: rd.provider, model: input.models?.[name] ?? rd.model, effort: input.efforts?.[name] ?? rd.effort, role: name, routingPinned: true, ...extra };
+    }
+    const provider = defaultProvider(installed, list => `pass stages with a provider each: installed are ${list}.`, effectiveError);
+    const cat = usable.find(c => c.provider === provider);
+    const cfg = cat?.defaultSource === 'harness-config';
+    return {
+        name, provider,
+        model: input.models?.[provider] ?? input.models?.[name] ?? (cfg ? cat?.defaultModel : undefined),
+        effort: input.efforts?.[name] ?? (cfg ? cat?.defaultEffort : undefined),
+        role: name, routingPinned: true, ...extra,
+    };
+}
 /** Default implement/review/moderate pipeline from installed providers; explicit `stages` pass through unchanged. */
 async function defaultMixedPipeline(input, catalogs) {
     if (input.stages) {
@@ -25878,21 +25901,10 @@ async function defaultMixedPipeline(input, catalogs) {
     const usable = cats.filter(c => c.probeFailed !== true);
     const installed = usable.map(c => c.provider);
     const effectiveError = discoveryError ?? (usable.length === 0 ? catalogFailureText(cats) : undefined);
-    const stage = (name, extra) => {
-        const rd = input.modelConfig ? resolveRequest({ mode: name }, input.modelConfig) : undefined;
-        if (rd?.source === 'roleDefault' && rd.provider && (claudeAllowed() || !isClaudeTarget(rd.provider, rd.model))) {
-            return { name, provider: rd.provider, model: input.models?.[name] ?? rd.model, effort: input.efforts?.[name] ?? rd.effort, role: name, routingPinned: true, ...extra };
-        }
-        const provider = defaultProvider(installed, list => `pass stages with a provider each: installed are ${list}.`, effectiveError);
-        const cat = usable.find(c => c.provider === provider);
-        const cfg = cat?.defaultSource === 'harness-config';
-        return { name, provider, model: input.models?.[provider] ?? input.models?.[name] ?? (cfg ? cat?.defaultModel : undefined),
-            effort: input.efforts?.[name] ?? (cfg ? cat?.defaultEffort : undefined), role: name, routingPinned: true, ...extra };
-    };
     const stages = [
-        stage('implement', { prompt: input.task }),
-        stage('review', { dependsOn: ['implement'], prompt: STAGE_PROMPTS.review }),
-        stage('moderate', { dependsOn: ['implement', 'review'], prompt: STAGE_PROMPTS.moderate }),
+        buildDefaultStage(input, 'implement', { prompt: input.task }, usable, installed, effectiveError),
+        buildDefaultStage(input, 'review', { dependsOn: ['implement'], prompt: STAGE_PROMPTS.review }, usable, installed, effectiveError),
+        buildDefaultStage(input, 'moderate', { dependsOn: ['implement', 'review'], prompt: STAGE_PROMPTS.moderate }, usable, installed, effectiveError),
     ];
     return { name: input.name, stages, workDir: input.workDir, concurrency: input.concurrency };
 }const REPORT_HEAD_CHARS = 8_000;
