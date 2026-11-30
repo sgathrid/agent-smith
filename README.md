@@ -60,7 +60,7 @@ The combined install requires Claude Code v2.1.275+ inside a session or v2.1.292
 claude plugin install construct --marketplace sgathrid/agent-smith
 ```
 
-Restart Claude Code; commands appear as `/construct:<name>`. See [construct/README.md](construct/README.md) for the full skill list and Codex/OpenCode installation.
+Restart Claude Code. Commands appear as `/construct:<name>`; type `/construct:load` with your task and it picks a skill for you. See [construct/README.md](construct/README.md) for the full skill list and for installing into Codex or OpenCode.
 
 ## Try it
 
@@ -83,11 +83,23 @@ When Ada finishes, Claude receives a completion notice and can read the report. 
 
 **Follow-up vs. steer:** Follow-ups queue a message for a running worker (read at its next step on Claude, or when the turn ends on other providers) or start a new turn on an idle one. Steers interrupt a running worker right away.
 
-**Other workflows** — name the provider or model you want; Claude discovers installed providers and models automatically:
+### More to try
 
-- **Build, review, fix:** `Have agy implement 30-minute idle session expiry. Then have Codex review the diff, and send the findings back to the original agy worker to fix. Require npm test to pass.` (Attached checks run after exit; process exit and acceptance are tracked separately.)
-- **Verify a change:** `Have Codex run the relevant tests for this change and report any failures. Don't edit the code.`
-- **Second opinion:** `Have Kimi review the diff for edge cases we missed. Don't edit anything.` (Or ask OpenCode to review a design before implementing.)
+Name the provider or model you want. Claude finds the installed providers and their models; you don't write tool calls or pipeline JSON.
+
+Build, review, fix:
+
+> Have agy implement 30-minute idle session expiry. Then have Codex review the diff, and send the findings back to the original agy worker to fix. Require `npm test` to pass.
+
+Verify a change with a specific model:
+
+> Have GPT-6.1-Sol run the relevant tests for this change and report any failures. Don't edit the code.
+
+Get a second opinion:
+
+> Have Kimi review the diff for edge cases we missed. Don't edit anything.
+
+When you attach checks such as `npm test`, Agent Smith runs them after the worker exits and records whether they pass. A finished process and accepted work are tracked separately.
 
 ## Configuration
 
@@ -105,7 +117,7 @@ Common environment variables:
 | `AGENT_SMITH_CODEX_SANDBOX` | Force Codex sandbox (`read-only`, `workspace-write`, or `danger-full-access`) |
 | `NO_COLOR=1` | Disable color in the live band and `/forge` (glyphs remain) |
 
-- **Worker permissions:** Workers use their provider's permissions. `agy` runs unrestricted by default (opt out with `unrestricted: false` or `AGENT_SMITH_AGY_RESTRICTED=1`). `kimi` is always unrestricted (its print mode cannot prompt or be restricted, and read-only modes are not enforced). Explicit `unrestricted: true` on other providers runs without prompting unless `AGENT_SMITH_CONFIRM_UNRESTRICTED=1` is set. See [provider permissions](docs/CONFIGURATION.md#harness-default-sources).
+- **Worker permissions:** Workers use their provider's permissions. `agy` runs unrestricted by default (opt out with `unrestricted: false` or `AGENT_SMITH_AGY_RESTRICTED=1`; headless agy cannot prompt, so a restricted agy worker silently denies its tools). `kimi` is always unrestricted (its print mode cannot prompt or be restricted, and read-only modes are not enforced). Explicit `unrestricted: true` on other providers runs without prompting unless `AGENT_SMITH_CONFIRM_UNRESTRICTED=1` is set. See [provider permissions](docs/CONFIGURATION.md#harness-default-sources).
 - **Model aliases and role defaults:** Optionally define named aliases and per-mode `roleDefaults` (`implement`, `review`, `moderate`, `verify`) in `<repo>/.agent-smith/models.json` or `~/.agent-smith/models.json`. Read on every call; no restart needed. See [`models.json`](docs/CONFIGURATION.md#modelsjson-aliases-and-per-mode-defaults).
 - **State:** Worker jobs, reports, and pipeline runs live in `<repo>/.agent-smith/`. See [where state lives](docs/CONFIGURATION.md#where-state-lives).
 
@@ -119,7 +131,7 @@ Construct has no configuration files or environment variables; skills run only w
 
 Update in the scope you installed in, then restart Claude Code.
 
-In a session: `/plugin` -> **Installed** -> select Agent Smith -> **Update now**. Or from your shell (refresh the marketplace first):
+In a session, open `/plugin`, go to **Installed**, select Agent Smith in that scope, and choose **Update now**. Or from your shell (refresh the marketplace first):
 
 ```sh
 claude plugin marketplace update agent-smith
@@ -130,10 +142,11 @@ claude plugin update agent-smith@agent-smith --scope project # inside the reposi
 
 Always pass `--scope`. Without it, running inside a repository can update that repo's install and leave your user-wide copy behind.
 
-- **Auto-update:** `/plugin` -> **Marketplaces** -> `agent-smith` -> **Enable auto-update**.
+- **Auto-update:** run `/plugin`, open **Marketplaces**, select `agent-smith` and choose **Enable auto-update**.
 - **Update toast:** Without auto-update, Agent Smith shows `agent-smith v<latest> available · /plugin` on session start (skipped when `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` is set).
 - **Upgrading from pre-0.5.0:** Replace `resume_job` and `steer_job` with `follow_up` and `steer` in any Claude Code permission allowlist.
 - **Uninstall:** `claude plugin uninstall agent-smith@agent-smith --scope <scope>` (run inside the repository for `local` or `project`).
+- **Construct:** the same commands with `construct@agent-smith` in place of `agent-smith@agent-smith`. It versions separately and shows no update toast.
 
 ## Troubleshooting
 
