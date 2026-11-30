@@ -173,6 +173,37 @@ test('runQuietVerify handles --help, --cwd, and rejects unknown flags with exit 
   assert.deepEqual(seenCwds, ['/tmp/custom-wt-root']);
 });
 
+test('runQuietVerify --plugin prints 1-line summary on pass and filters (pass) lines on fail', () => {
+  const pass = runQuietVerify(['--plugin'], {
+    cwd: repo,
+    exec: (_cmd, args) => {
+      assert.deepEqual(args, ['--silent', 'run', 'test:plugin']);
+      return {
+        status: 0,
+        stdout: '(pass) band renders\n(pass) pane renders\n 102 pass\n 0 fail\nRan 102 tests across 2 files. [11.2s]\n',
+        stderr: '',
+      };
+    },
+  });
+  assert.equal(pass.code, 0);
+  assert.equal(pass.stderr, '');
+  assert.match(pass.stdout, /^✓ plugin tests passed: 102 tests \(\d+\.\ds\)\n$/);
+
+  const fail = runQuietVerify(['--plugin'], {
+    cwd: repo,
+    exec: () => ({
+      status: 1,
+      stdout: '(pass) band renders\n(fail) pane broken [12ms]\n  Expected "foo" to equal "bar"\n',
+      stderr: '',
+    }),
+  });
+  assert.equal(fail.code, 1);
+  assert.equal(fail.stdout, '');
+  assert.match(fail.stderr, /^✗ plugin tests failed \(\d+\.\ds\)/);
+  assert.match(fail.stderr, /\(fail\) pane broken/);
+  assert.doesNotMatch(fail.stderr, /\(pass\) band renders/);
+});
+
 test('runStopHook exits 0 immediately when stop_hook_active is true', () => {
   let gitCalled = false;
   let verifyCalled = false;

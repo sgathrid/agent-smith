@@ -30,6 +30,7 @@ Options:
   --changed      Run only checks relevant to uncommitted git changes
   --fast         Run typecheck and construct check (skip full test suite)
   --construct    Run construct check only
+  --plugin       Run plugin validate + plugin engine tests quietly
   --cwd <dir>    Target repository or worktree directory
   -h, --help     Show this help message
 `;
@@ -47,7 +48,7 @@ export function filterTestOutput(text) {
   const kept = [];
   for (const line of lines) {
     // Skip passing test lines and verbose node:test info lines that aren't failures.
-    if (/^\s*✔\s/.test(line)) continue;
+    if (/^\s*(?:✔\s|\(pass\)\s)/.test(line)) continue;
     if (/^\s*ℹ (?:tests|suites|pass|cancelled|skipped|todo|duration_ms)\b/.test(line)) continue;
     kept.push(line);
   }
@@ -196,6 +197,8 @@ export function parseArgs(argv) {
       mode = 'fast';
     } else if (arg === '--construct') {
       mode = 'construct';
+    } else if (arg === '--plugin') {
+      mode = 'plugin';
     } else if (arg === '--cwd') {
       const next = argv[i + 1];
       if (!next || next.startsWith('-')) {
@@ -232,6 +235,13 @@ function extractTestSummary(stdout) {
   return match ? `${match[1]} tests` : 'tests';
 }
 
+function extractPluginTestSummary(output) {
+  const ran = output.match(/Ran (\d+) tests/);
+  if (ran) return `${ran[1]} tests`;
+  const pass = output.match(/^\s*(\d+) pass\b/m);
+  return pass ? `${pass[1]} tests` : '';
+}
+
 /**
  * Run verification steps quietly. Returns { code, stdout, stderr }.
  */
@@ -258,6 +268,8 @@ export function runQuietVerify(argv = [], options = {}) {
 
   if (parsed.mode === 'construct') {
     steps.push({ name: 'construct', cmd: process.execPath, args: ['construct/scripts/check.mjs'] });
+  } else if (parsed.mode === 'plugin') {
+    steps.push({ name: 'plugin tests', isPluginTest: true, cmd: npmCommand(), args: ['--silent', 'run', 'test:plugin'] });
   } else if (parsed.mode === 'fast') {
     steps.push(
       { name: 'typecheck', cmd: npmCommand(), args: ['--silent', 'run', 'typecheck'] },
@@ -304,13 +316,23 @@ export function runQuietVerify(argv = [], options = {}) {
     if (res.error || code !== 0) {
       const elapsed = formatDuration(now() - start);
       const combined = [res.error?.message, res.stderr, res.stdout].filter(Boolean).join('\n');
-      const cleaned = step.isTest ? filterTestOutput(combined) : combined;
+      const cleaned = (step.isTest || step.isPluginTest) ? filterTestOutput(combined) : combined;
       const capped = capOutput(cleaned);
       const body = capped ? `\n${capped}\n` : '\n';
       return {
         code: code === 0 ? 1 : code,
         stdout: '',
         stderr: `✗ ${step.name} failed (${elapsed})${body}`,
+      };
+    }
+    if (step.isPluginTest) {
+      const count = extractPluginTestSummary([res.stdout, res.stderr].filter(Boolean).join('\n'));
+      const elapsed = formatDuration(now() - start);
+      const detail = count ? `: ${count}` : '';
+      return {
+        code: 0,
+        stdout: `✓ plugin tests passed${detail} (${elapsed})\n`,
+        stderr: '',
       };
     }
     passedLabels.push(step.isTest ? extractTestSummary(res.stdout ?? '') : step.name);
