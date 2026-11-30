@@ -22,3 +22,12 @@ export function clockCell(job: RadarJob, now: number): string {
   const span = start === null ? null : (job.endedAt ?? now) - start;
   return span === null ? '' : elapsedCell(span);
 }
+
+export function durationWords(ms: number | null | undefined): string {
+  if (typeof ms !== 'number' || !Number.isFinite(ms) || ms < 0) return '';
+  const s = Math.round(ms / 1000);
+  if (s < 90) return `${s}s`;
+  const m = Math.round(s / 60);
+  if (m < 60) return `${m}m`;
+  return `${Math.floor(m / 60)}h${String(m % 60).padStart(2, '0')}m`;
+}

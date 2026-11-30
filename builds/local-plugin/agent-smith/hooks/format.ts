@@ -1,8 +1,7 @@
 import type { ContinuationKind, RadarJob, RadarStatus } from '../types/index.d.ts';
 import { REASONS, checksReason, reasonFromText } from './reasons.ts';
-import { ELAPSED_WIDTH, clockCell, effectiveStart, elapsed, elapsedCell } from './clock.ts';
+import { ELAPSED_WIDTH, clockCell, durationWords, effectiveStart, elapsed, elapsedCell } from './clock.ts';
 import { fitCell, oneLine, prettyJson, sanitizeText } from './text.ts';
-import { durationWords } from './notice.ts';
 import { agentsWord, hasTeam, teamCounts, teamPhrase } from './team.ts';
 
 export { ELAPSED_WIDTH, clockCell, effectiveStart, elapsed, elapsedCell, fitCell, oneLine, prettyJson, sanitizeText };
