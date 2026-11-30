@@ -12,6 +12,7 @@
  *                targeted tests for changed modules, and/or construct check)
  *   --fast       typecheck + construct check (skips full test suite)
  *   --construct  construct check only
+ *   --cwd <dir>  run in the given repo/worktree directory (defaults to git root of cwd)
  */
 import { spawnSync } from 'node:child_process';
 import { existsSync, readdirSync } from 'node:fs';
@@ -22,6 +23,16 @@ export const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url
 const MAX_LINES = 80;
 const MAX_CHARS = 6000;
 const TEST_FILE_RE = /\.(?:test|node-test)\.(?:ts|mjs)$/;
+
+export const USAGE = `Usage: node scripts/quiet-verify.mjs [options]
+
+Options:
+  --changed      Run only checks relevant to uncommitted git changes
+  --fast         Run typecheck and construct check (skip full test suite)
+  --construct    Run construct check only
+  --cwd <dir>    Target repository or worktree directory
+  -h, --help     Show this help message
+`;
 
 export function formatDuration(ms) {
   return `${(ms / 1000).toFixed(1)}s`;
@@ -96,13 +107,18 @@ function listTestsInDir(absDir, repoRoot) {
   try {
     for (const entry of readdirSync(absDir, { withFileTypes: true })) {
       if (entry.isFile() && TEST_FILE_RE.test(entry.name)) {
-        found.push(path.relative(repoRoot, path.join(absDir, entry.name)));
+        found.push(path.relative(repoRoot, path.join(absDir, entry.name)).replaceAll('\\', '/'));
       }
     }
   } catch {
     // Directory unreadable or removed; ignore.
   }
   return found;
+}
+
+function isInsideDir(candidate, parent) {
+  const rel = path.relative(parent, candidate);
+  return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
 }
 
 /**
@@ -112,6 +128,7 @@ export function selectChangedChecks(changedPaths, repoRoot = REPO_ROOT) {
   let typecheck = false;
   let construct = false;
   const testFiles = new Set();
+  const theCodesRoot = path.join(repoRoot, 'the-codes');
 
   for (const rel of changedPaths) {
     const normalized = rel.replaceAll('\\', '/');
@@ -131,12 +148,71 @@ export function selectChangedChecks(changedPaths, repoRoot = REPO_ROOT) {
     }
     if (normalized.startsWith('the-codes/')) {
       const absDir = path.dirname(path.join(repoRoot, normalized));
-      for (const t of listTestsInDir(absDir, repoRoot)) testFiles.add(t);
-      for (const t of listTestsInDir(path.join(absDir, '__tests__'), repoRoot)) testFiles.add(t);
+      const parentDir = path.dirname(absDir);
+      const searchDirs = [
+        absDir,
+        path.join(absDir, '__tests__'),
+        path.join(absDir, 'tests'),
+      ];
+      if (isInsideDir(parentDir, theCodesRoot)) {
+        searchDirs.push(path.join(parentDir, 'tests'), path.join(parentDir, '__tests__'));
+      }
+      for (const dir of searchDirs) {
+        for (const t of listTestsInDir(dir, repoRoot)) testFiles.add(t);
+      }
     }
   }
 
   return { typecheck, construct, testFiles: [...testFiles].sort() };
+}
+
+/**
+ * Resolve `startDir` to its git worktree root, falling back when not in a git repo.
+ */
+export function resolveRepoRoot(startDir, exec = defaultExec, fallback = REPO_ROOT) {
+  const dir = path.resolve(startDir);
+  const res = exec('git', ['rev-parse', '--show-toplevel'], dir);
+  if (!res.error && res.status === 0 && typeof res.stdout === 'string' && res.stdout.trim()) {
+    return res.stdout.trim();
+  }
+  return fallback;
+}
+
+/**
+ * Parse CLI arguments strictly.
+ */
+export function parseArgs(argv) {
+  let mode = 'full';
+  let cwdArg = null;
+  let help = false;
+
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === '-h' || arg === '--help') {
+      help = true;
+    } else if (arg === '--changed') {
+      mode = 'changed';
+    } else if (arg === '--fast') {
+      mode = 'fast';
+    } else if (arg === '--construct') {
+      mode = 'construct';
+    } else if (arg === '--cwd') {
+      const next = argv[i + 1];
+      if (!next || next.startsWith('-')) {
+        return { error: 'Missing value for --cwd' };
+      }
+      cwdArg = next;
+      i++;
+    } else if (arg.startsWith('--cwd=')) {
+      const value = arg.slice('--cwd='.length);
+      if (!value) return { error: 'Missing value for --cwd' };
+      cwdArg = value;
+    } else {
+      return { error: `Unknown option: ${arg}` };
+    }
+  }
+
+  return { mode, cwdArg, help };
 }
 
 function defaultExec(cmd, args, cwd) {
@@ -160,22 +236,34 @@ function extractTestSummary(stdout) {
  * Run verification steps quietly. Returns { code, stdout, stderr }.
  */
 export function runQuietVerify(argv = [], options = {}) {
-  const cwd = options.cwd ?? REPO_ROOT;
+  const parsed = parseArgs(argv);
+  if (parsed.error) {
+    return { code: 2, stdout: '', stderr: `${parsed.error}\n\n${USAGE}` };
+  }
+  if (parsed.help) {
+    return { code: 0, stdout: USAGE, stderr: '' };
+  }
+
   const exec = options.exec ?? defaultExec;
   const now = options.now ?? (() => Date.now());
   const start = now();
 
-  const flags = new Set(argv);
+  const cwd = options.cwd ?? (
+    parsed.cwdArg
+      ? resolveRepoRoot(parsed.cwdArg, exec, path.resolve(parsed.cwdArg))
+      : resolveRepoRoot(process.cwd(), exec, REPO_ROOT)
+  );
+
   const steps = [];
 
-  if (flags.has('--construct')) {
+  if (parsed.mode === 'construct') {
     steps.push({ name: 'construct', cmd: process.execPath, args: ['construct/scripts/check.mjs'] });
-  } else if (flags.has('--fast')) {
+  } else if (parsed.mode === 'fast') {
     steps.push(
       { name: 'typecheck', cmd: npmCommand(), args: ['--silent', 'run', 'typecheck'] },
       { name: 'construct', cmd: process.execPath, args: ['construct/scripts/check.mjs'] },
     );
-  } else if (flags.has('--changed')) {
+  } else if (parsed.mode === 'changed') {
     const status = exec('git', ['status', '--porcelain'], cwd);
     if (status.error || status.status !== 0) {
       const msg = status.error?.message ?? (status.stderr || status.stdout || 'git status failed').trim();

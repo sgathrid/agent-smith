@@ -4,17 +4,18 @@
  *
  * Prevents stopping while typecheck/tests or construct checks are red:
  * - Exits 0 immediately if `stop_hook_active` is true (prevents infinite loops).
+ * - Resolves the active repo/worktree root from `payload.cwd` or `process.cwd()`.
  * - Exits 0 immediately (~20ms) if `git status --porcelain` is clean or has no
- *   changes under `the-codes/` or `construct/`.
+ *   changes under `the-codes/`, `construct/`, `tsconfig.json`, or `package.json`.
  * - Runs `construct/scripts/check.mjs` only if only `construct/` changed.
- * - Runs `scripts/quiet-verify.mjs --changed` if `the-codes/` changed.
+ * - Runs `scripts/quiet-verify.mjs --changed` if `the-codes/` or root config changed.
  * - On failure, writes the concise failure to stderr and exits 2 so Claude Code
  *   blocks stopping and feeds the error back to the agent.
  */
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parsePorcelainPaths, REPO_ROOT, runQuietVerify } from './quiet-verify.mjs';
+import { parsePorcelainPaths, resolveRepoRoot, runQuietVerify } from './quiet-verify.mjs';
 
 function parsePayload(stdinText) {
   const trimmed = stdinText.trim();
@@ -44,9 +45,14 @@ export function runStopHook(stdinText = '', options = {}) {
     return { code: 0, stderr: '' };
   }
 
-  const cwd = options.cwd ?? REPO_ROOT;
+  const rawCwd = options.cwd ?? (
+    typeof payload.cwd === 'string' && payload.cwd.trim() ? payload.cwd : process.cwd()
+  );
+  const resolveRoot = options.resolveRoot ?? ((dir) => resolveRepoRoot(dir, undefined, path.resolve(dir)));
+  const cwd = options.cwd ? options.cwd : resolveRoot(rawCwd);
+
   const gitStatus = options.gitStatus ?? defaultGitStatus;
-  const verify = options.verify ?? ((argv) => runQuietVerify(argv, { cwd }));
+  const verify = options.verify ?? ((argv, verifyCwd) => runQuietVerify(argv, { cwd: verifyCwd }));
 
   const status = gitStatus(cwd);
   if (status.error || status.status !== 0) {
@@ -60,15 +66,17 @@ export function runStopHook(stdinText = '', options = {}) {
   }
 
   const normalized = changed.map((p) => p.replaceAll('\\', '/'));
-  const hasTheCodes = normalized.some((p) => p.startsWith('the-codes/'));
+  const hasCodeOrConfig = normalized.some(
+    (p) => p.startsWith('the-codes/') || p === 'tsconfig.json' || p === 'package.json',
+  );
   const hasConstruct = normalized.some((p) => p.startsWith('construct/'));
 
-  if (!hasTheCodes && !hasConstruct) {
+  if (!hasCodeOrConfig && !hasConstruct) {
     return { code: 0, stderr: '' };
   }
 
-  const verifyArgs = hasTheCodes ? ['--changed'] : ['--construct'];
-  const result = verify(verifyArgs);
+  const verifyArgs = hasCodeOrConfig ? ['--changed'] : ['--construct'];
+  const result = verify(verifyArgs, cwd);
   if (result.code === 0) {
     return { code: 0, stderr: '' };
   }

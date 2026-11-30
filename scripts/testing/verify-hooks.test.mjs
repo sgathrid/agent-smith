@@ -116,24 +116,61 @@ test('runQuietVerify filters and caps failing test output and exits non-zero', (
   assert.doesNotMatch(res.stderr, /passing test 0/);
 });
 
-test('selectChangedChecks discovers sibling tests for changed the-codes files', () => {
+test('selectChangedChecks discovers sibling tests, __tests__, and parent tests/ for changed the-codes files', () => {
   const tmp = mkdtempSync(path.join(os.tmpdir(), 'quiet-verify-test-'));
   try {
-    mkdirSync(path.join(tmp, 'the-codes/mod/__tests__'), { recursive: true });
-    writeFileSync(path.join(tmp, 'the-codes/mod/foo.ts'), '');
-    writeFileSync(path.join(tmp, 'the-codes/mod/foo.test.ts'), '');
-    writeFileSync(path.join(tmp, 'the-codes/mod/__tests__/bar.test.ts'), '');
+    mkdirSync(path.join(tmp, 'the-codes/surfaces/mod/hooks/__tests__'), { recursive: true });
+    mkdirSync(path.join(tmp, 'the-codes/surfaces/mod/tests'), { recursive: true });
+    writeFileSync(path.join(tmp, 'the-codes/surfaces/mod/hooks/notice.ts'), '');
+    writeFileSync(path.join(tmp, 'the-codes/surfaces/mod/hooks/notice.test.ts'), '');
+    writeFileSync(path.join(tmp, 'the-codes/surfaces/mod/hooks/__tests__/bar.test.ts'), '');
+    writeFileSync(path.join(tmp, 'the-codes/surfaces/mod/tests/canonical.node-test.ts'), '');
 
-    const selected = selectChangedChecks(['the-codes/mod/foo.ts'], tmp);
+    const selected = selectChangedChecks(['the-codes/surfaces/mod/hooks/notice.ts'], tmp);
     assert.equal(selected.typecheck, true);
     assert.equal(selected.construct, false);
     assert.deepEqual(selected.testFiles, [
-      'the-codes/mod/__tests__/bar.test.ts',
-      'the-codes/mod/foo.test.ts',
+      'the-codes/surfaces/mod/hooks/__tests__/bar.test.ts',
+      'the-codes/surfaces/mod/hooks/notice.test.ts',
+      'the-codes/surfaces/mod/tests/canonical.node-test.ts',
     ]);
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+test('runQuietVerify handles --help, --cwd, and rejects unknown flags with exit 2', () => {
+  const help = runQuietVerify(['--help']);
+  assert.equal(help.code, 0);
+  assert.match(help.stdout, /Usage: node scripts\/quiet-verify\.mjs/);
+  assert.equal(help.stderr, '');
+
+  const shortHelp = runQuietVerify(['-h']);
+  assert.equal(shortHelp.code, 0);
+  assert.match(shortHelp.stdout, /--changed/);
+
+  const unknown = runQuietVerify(['--bogus']);
+  assert.equal(unknown.code, 2);
+  assert.equal(unknown.stdout, '');
+  assert.match(unknown.stderr, /Unknown option: --bogus/);
+  assert.match(unknown.stderr, /Usage:/);
+
+  const missingCwd = runQuietVerify(['--cwd']);
+  assert.equal(missingCwd.code, 2);
+  assert.match(missingCwd.stderr, /Missing value for --cwd/);
+
+  const seenCwds = [];
+  const withCwd = runQuietVerify(['--construct', '--cwd', '/tmp/custom-wt'], {
+    exec: (cmd, args, cwd) => {
+      if (cmd === 'git' && args[0] === 'rev-parse') {
+        return { status: 0, stdout: '/tmp/custom-wt-root\n', stderr: '' };
+      }
+      seenCwds.push(cwd);
+      return { status: 0, stdout: 'ok\n', stderr: '' };
+    },
+  });
+  assert.equal(withCwd.code, 0);
+  assert.deepEqual(seenCwds, ['/tmp/custom-wt-root']);
 });
 
 test('runStopHook exits 0 immediately when stop_hook_active is true', () => {
@@ -196,13 +233,62 @@ test('runStopHook runs --changed when the-codes/ changed and exits 2 on failure'
   assert.match(res.stderr, /error TS2322/);
 });
 
-test('CLI smoke: quiet-verify --construct and stop-verify-hook with stop_hook_active', () => {
+test('runStopHook runs --changed on root tsconfig.json / package.json edits and respects payload.cwd', () => {
+  const calls = [];
+  const res = runStopHook(JSON.stringify({ cwd: '/tmp/worktree/sub' }), {
+    resolveRoot: (dir) => {
+      assert.equal(dir, '/tmp/worktree/sub');
+      return '/tmp/worktree';
+    },
+    gitStatus: (cwd) => {
+      calls.push(['gitStatus', cwd]);
+      return { status: 0, stdout: ' M tsconfig.json\n' };
+    },
+    verify: (argv, cwd) => {
+      calls.push(['verify', argv, cwd]);
+      return { code: 0, stdout: '✓ verify passed: typecheck (2.0s)\n', stderr: '' };
+    },
+  });
+  assert.equal(res.code, 0);
+  assert.deepEqual(calls, [
+    ['gitStatus', '/tmp/worktree'],
+    ['verify', ['--changed'], '/tmp/worktree'],
+  ]);
+
+  const pkgCalls = [];
+  const pkgRes = runStopHook('{}', {
+    cwd: '/tmp/wt2',
+    gitStatus: () => ({ status: 0, stdout: ' M package.json\n' }),
+    verify: (argv, cwd) => {
+      pkgCalls.push([argv, cwd]);
+      return { code: 0, stdout: 'ok\n', stderr: '' };
+    },
+  });
+  assert.equal(pkgRes.code, 0);
+  assert.deepEqual(pkgCalls, [[['--changed'], '/tmp/wt2']]);
+});
+
+test('CLI smoke: quiet-verify --construct, --help, unknown flag, and stop-verify-hook', () => {
   const quiet = spawnSync(process.execPath, ['scripts/quiet-verify.mjs', '--construct'], {
     cwd: repo,
     encoding: 'utf8',
   });
   assert.equal(quiet.status, 0, quiet.stderr);
   assert.match(quiet.stdout, /^✓ verify passed: construct \(\d+\.\ds\)\n$/);
+
+  const help = spawnSync(process.execPath, ['scripts/quiet-verify.mjs', '--help'], {
+    cwd: repo,
+    encoding: 'utf8',
+  });
+  assert.equal(help.status, 0, help.stderr);
+  assert.match(help.stdout, /Usage: node scripts\/quiet-verify\.mjs/);
+
+  const badFlag = spawnSync(process.execPath, ['scripts/quiet-verify.mjs', '--nope'], {
+    cwd: repo,
+    encoding: 'utf8',
+  });
+  assert.equal(badFlag.status, 2);
+  assert.match(badFlag.stderr, /Unknown option: --nope/);
 
   const hook = spawnSync(process.execPath, ['scripts/stop-verify-hook.mjs'], {
     cwd: repo,
