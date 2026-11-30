@@ -1,6 +1,9 @@
 import { STEER_NOT_APPLIED_RE, checksReason, noticeReason, reasonFromText } from './reasons.ts';
+import { durationWords } from './clock.ts';
 import { isTerminal } from './format.ts';
 import { isWorkerIdle, pickHead, type ContinuationKind, type TurnLike } from './turns.ts';
+
+export { durationWords };
 
 export type NoticeContinuationKind = ContinuationKind;
 
@@ -68,15 +71,6 @@ export function compactExcerpt(value: string, max: number): string {
   const sentence = [...prefix.matchAll(/[.!?](?=\s)/g)].at(-1)?.index;
   const end = sentence !== undefined && sentence >= max / 2 ? sentence + 1 : prefix.lastIndexOf(' ');
   return `${end > 0 ? prefix.slice(0, end).trimEnd() : ''}…`;
-}
-
-export function durationWords(ms: number | null | undefined): string {
-  if (typeof ms !== 'number' || !Number.isFinite(ms) || ms < 0) return '';
-  const s = Math.round(ms / 1000);
-  if (s < 90) return `${s}s`;
-  const m = Math.round(s / 60);
-  if (m < 60) return `${m}m`;
-  return `${Math.floor(m / 60)}h${String(m % 60).padStart(2, '0')}m`;
 }
 
 function chosenName(job: NoticeJob): string | null {

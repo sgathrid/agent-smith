@@ -65,6 +65,16 @@ function waitForChange(dir, timeoutMs, opts = {}) {
             fallBack();
         }
     });
+}function durationWords(ms) {
+    if (typeof ms !== 'number' || !Number.isFinite(ms) || ms < 0)
+        return '';
+    const s = Math.round(ms / 1000);
+    if (s < 90)
+        return `${s}s`;
+    const m = Math.round(s / 60);
+    if (m < 60)
+        return `${m}m`;
+    return `${Math.floor(m / 60)}h${String(m % 60).padStart(2, '0')}m`;
 }function isTerminal(status) {
     return status === 'succeeded' || status === 'failed' || status === 'canceled';
 }const ACCEPTANCE_HOLD_MS = 5 * 60_000;
@@ -77,17 +87,6 @@ function compactExcerpt(value, max) {
     const sentence = [...prefix.matchAll(/[.!?](?=\s)/g)].at(-1)?.index;
     const end = sentence !== undefined && sentence >= max / 2 ? sentence + 1 : prefix.lastIndexOf(' ');
     return `${end > 0 ? prefix.slice(0, end).trimEnd() : ''}…`;
-}
-function durationWords(ms) {
-    if (typeof ms !== 'number' || !Number.isFinite(ms) || ms < 0)
-        return '';
-    const s = Math.round(ms / 1000);
-    if (s < 90)
-        return `${s}s`;
-    const m = Math.round(s / 60);
-    if (m < 60)
-        return `${m}m`;
-    return `${Math.floor(m / 60)}h${String(m % 60).padStart(2, '0')}m`;
 }
 function chosenName(job) {
     if (!job.name)
