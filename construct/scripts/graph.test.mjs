@@ -134,17 +134,28 @@ describe('graph.mjs --diff', () => {
     }
   });
 
-  it('skips erased import type / export type edges and template literals', () => {
+  it('skips erased import type / export type for cycles but includes them for hub fan-in and --impact', () => {
     const dir = makeTempRepo({
-      'src/a.ts': "import { b } from './b';\nexport type A = string;\nexport const a = b;\n",
-      'src/b.ts': 'export const b = 1;\n',
+      'src/types.ts': 'export type Contract = { id: string };\n',
+      'src/a.ts': "import { b } from './b';\nimport type { Contract } from './types';\nexport type A = Contract;\nexport const a = b;\n",
+      'src/b.ts': "import type { Contract } from './types';\nexport const b = 1;\n",
+      'src/c.ts': "import type { Contract } from './types';\nexport const c = 1;\n",
+      'src/d.ts': "import type { Contract } from './types';\nexport const d = 1;\n",
+      'src/e.ts': "import type { Contract } from './types';\nexport const e = 1;\n",
     });
     try {
       writeFiles(dir, {
-        'src/b.ts': "import type { A } from './a';\nimport { type A as A2 } from './a';\nconst s = `import { a } from './a'`;\nexport const b: A | A2 = s;\n",
+        'src/b.ts': "import type { A } from './a';\nimport { type A as A2 } from './a';\nimport type { Contract } from './types';\nconst s = `import { a } from './a'`;\nexport const b: A | A2 | Contract = s;\n",
+        'src/types.ts': 'export type Contract = { id: string; v: number };\n',
       });
       const res = runDiff(dir, null, 5);
       assert.equal(res.newCycles.length, 0);
+      assert.equal(res.hubs.length, 1);
+      assert.equal(res.hubs[0].file, 'src/types.ts');
+      assert.equal(res.hubs[0].dependents, 5);
+
+      const [impact] = findImpact(dir, ['src/types.ts']);
+      assert.equal(impact.direct.length, 5);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -204,6 +215,29 @@ describe('graph.mjs --owners', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+  it('excludes .d.ts and tests.rs, prints +N more when truncated, and prints no matches on 0 hits', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'construct-owners-polish-'));
+    try {
+      const files = {
+        'src/types/widget.d.ts': 'export interface Widget {}\n',
+        'crates/app/src/tests.rs': 'pub fn widget_test() {}\n',
+      };
+      for (let i = 1; i <= 17; i++) files[`src/w${String(i).padStart(2, '0')}.ts`] = `export function widget${i}() {}\n`;
+      writeFiles(dir, files);
+
+      const matches = findOwners(dir, ['widget'], Infinity);
+      assert.equal(matches.length, 17);
+      assert.ok(!matches.some((m) => m.file.endsWith('.d.ts') || m.file.endsWith('tests.rs')));
+
+      const cliOut = execFileSync(process.execPath, [GRAPH_BIN, '--cwd', dir, '--owners', 'widget'], { encoding: 'utf8' }).trim();
+      assert.ok(cliOut.endsWith('... +2 more'));
+
+      const noneOut = execFileSync(process.execPath, [GRAPH_BIN, '--cwd', dir, '--owners', 'quantumZork'], { encoding: 'utf8' }).trim();
+      assert.equal(noneOut, 'no matches');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('multi-language import parsing', () => {
@@ -259,19 +293,29 @@ describe('multi-language import parsing', () => {
     }
   });
 
-  it('resolves Rust mod and use crate::/super:: imports', () => {
+  it('resolves Rust mod, use crate::{...}, super::, and Cargo workspace crate imports', () => {
     const dir = mkdtempSync(join(tmpdir(), 'construct-rs-'));
     try {
       const files = {
-        'src/lib.rs': 'mod auth;\nmod net;\n',
-        'src/auth.rs': 'use crate::net::client::send;\n',
-        'src/net/mod.rs': 'pub mod client;\n',
-        'src/net/client.rs': 'use super::super::auth;\n',
+        'crates/core-lib/Cargo.toml': '[package]\nname = "core-lib"\nversion = "0.1.0"\n',
+        'crates/core-lib/src/lib.rs': 'pub mod auth;\npub mod net;\n',
+        'crates/core-lib/src/auth.rs': 'use crate::{net::client::send};\n',
+        'crates/core-lib/src/net/mod.rs': 'pub mod client;\n',
+        'crates/core-lib/src/net/client.rs': 'use super::super::auth;\n',
+        'crates/app/Cargo.toml': '[package]\nname = "app"\nversion = "0.1.0"\n',
+        'crates/app/src/main.rs': 'use core_lib::{auth, net::client};\n',
       };
       writeFiles(dir, files);
-      const g = buildGraph(dir, Object.keys(files));
-      assert.deepEqual([...g.get('src/lib.rs')].sort(), ['src/auth.rs', 'src/net/mod.rs']);
-      assert.deepEqual([...g.get('src/auth.rs')], ['src/net/client.rs']);
+      const rsFiles = Object.keys(files).filter((f) => f.endsWith('.rs'));
+      const g = buildGraph(dir, rsFiles);
+      assert.deepEqual([...g.get('crates/core-lib/src/lib.rs')].sort(), ['crates/core-lib/src/auth.rs', 'crates/core-lib/src/net/mod.rs']);
+      assert.deepEqual([...g.get('crates/core-lib/src/auth.rs')], ['crates/core-lib/src/net/client.rs']);
+      assert.deepEqual([...g.get('crates/core-lib/src/net/client.rs')], ['crates/core-lib/src/auth.rs']);
+      assert.deepEqual([...g.get('crates/app/src/main.rs')].sort(), [
+        'crates/core-lib/src/auth.rs',
+        'crates/core-lib/src/lib.rs',
+        'crates/core-lib/src/net/client.rs',
+      ]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
