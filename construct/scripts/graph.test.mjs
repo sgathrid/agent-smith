@@ -52,7 +52,7 @@ describe('graph.mjs --diff', () => {
       assert.deepEqual(res2.resolvedCycles[0], ['src/old/x.ts', 'src/old/y.ts', 'src/old/x.ts']);
 
       const cycOut = execFileSync(process.execPath, [GRAPH_BIN, '--cwd', dir, '--cycles'], { encoding: 'utf8' }).trim();
-      assert.ok(cycOut.includes('cycles (1):'));
+      assert.ok(cycOut.includes('cycles: 1 total (shortest 3, longest 3 hops)'));
       assert.ok(cycOut.includes('src/a.ts -> src/b.ts -> src/c.ts -> src/a.ts'));
 
       // Break remaining cycle too -> --cycles prints clean
@@ -246,7 +246,7 @@ describe('graph.mjs --owners', () => {
       assert.ok(!matches.some((m) => m.file.endsWith('.d.ts') || m.file.endsWith('tests.rs')));
 
       const cliOut = execFileSync(process.execPath, [GRAPH_BIN, '--cwd', dir, '--owners', 'widget'], { encoding: 'utf8' }).trim();
-      assert.ok(cliOut.endsWith('... +2 more'));
+      assert.ok(cliOut.includes('... +2 more (pass --all for full list)'));
 
       const noneOut = execFileSync(process.execPath, [GRAPH_BIN, '--cwd', dir, '--owners', 'quantumZork'], { encoding: 'utf8' }).trim();
       assert.equal(noneOut, 'no matches');
@@ -539,5 +539,82 @@ describe('review hardening: aliases, unresolved notes, merge-base, renames, sani
     const cycles = findCycles(g);
     assert.equal(cycles.length, 1);
     assert.deepEqual(cycles[0], [`f${N - 2}.ts`, `f${N - 1}.ts`, `f${N - 2}.ts`]);
+  });
+
+  it('resolves JS/TS workspace packages (@acme/util and subpaths) and counts unresolved subpaths', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'construct-ws-'));
+    try {
+      writeFiles(dir, {
+        'package.json': '{"name":"mono","private":true}\n',
+        'packages/util/package.json': '{"name":"@acme/util","main":"./dist/index.js","exports":{".":"./src/index.ts","./fmt":"./src/fmt.ts"}}\n',
+        'packages/util/src/index.ts': 'export const util = 1;\n',
+        'packages/util/src/fmt.ts': 'export const fmt = 2;\n',
+        'apps/web/src/app.ts': "import { util } from '@acme/util';\nimport { fmt } from '@acme/util/fmt';\nimport { nope } from '@acme/util/missing';\nexport const x = [util, fmt, nope];\n",
+      });
+      const [imp1] = findImpact(dir, ['packages/util/src/index.ts']);
+      assert.deepEqual(imp1.direct, ['apps/web/src/app.ts']);
+      const [imp2] = findImpact(dir, ['packages/util/src/fmt.ts']);
+      assert.deepEqual(imp2.direct, ['apps/web/src/app.ts']);
+      const out = execFileSync(process.execPath, [GRAPH_BIN, '--cwd', dir, '--cycles'], { encoding: 'utf8' }).trim();
+      assert.ok(out.includes('note: 1 unresolved local/alias imports'));
+      assert.ok(out.includes('@acme/util/missing'));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('prints helpful --help documenting all modes, --diff defaults, and flags', () => {
+    const out = execFileSync(process.execPath, [GRAPH_BIN, '--help'], { encoding: 'utf8' });
+    assert.ok(out.includes('--diff'));
+    assert.ok(out.includes('--impact'));
+    assert.ok(out.includes('--owners'));
+    assert.ok(out.includes('--cycles'));
+    assert.ok(out.includes('--cwd'));
+    assert.ok(out.includes('--all'));
+    assert.ok(out.includes('merge-base'));
+  });
+
+  it('caps --cycles at 20 shortest with summary header, collapses >10-hop chains, and expands with --all', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'construct-cyc-cap-'));
+    try {
+      const files = {};
+      // 22 distinct 2-node cycles
+      for (let i = 1; i <= 22; i++) {
+        const k = String(i).padStart(2, '0');
+        files[`src/p${k}a.ts`] = `import { b } from './p${k}b';\nexport const a = b;\n`;
+        files[`src/p${k}b.ts`] = `import { a } from './p${k}a';\nexport const b = a;\n`;
+      }
+      // Plus one 12-hop cycle
+      for (let i = 0; i < 12; i++) {
+        const nxt = (i + 1) % 12;
+        files[`src/long${i}.ts`] = `import { v } from './long${nxt}';\nexport const v = ${i};\n`;
+      }
+      writeFiles(dir, files);
+
+      const bounded = execFileSync(process.execPath, [GRAPH_BIN, '--cwd', dir, '--cycles'], { encoding: 'utf8' }).trim();
+      assert.ok(bounded.startsWith('cycles: 23 total (shortest 2, longest 12 hops)'));
+      assert.ok(bounded.includes('... +3 more (pass --all for full list)'));
+
+      const full = execFileSync(process.execPath, [GRAPH_BIN, '--cwd', dir, '--cycles', '--all'], { encoding: 'utf8' }).trim();
+      assert.ok(!full.includes('pass --all'));
+      assert.ok(full.includes('src/long11.ts'));
+
+      // Verify >10-hop collapsing when it's in the top 20
+      const dir2 = mkdtempSync(join(tmpdir(), 'construct-long-cyc-'));
+      try {
+        const longFiles = {};
+        for (let i = 0; i < 12; i++) {
+          const nxt = (i + 1) % 12;
+          longFiles[`src/l${i}.ts`] = `import { v } from './l${nxt}';\nexport const v = ${i};\n`;
+        }
+        writeFiles(dir2, longFiles);
+        const collapsed = execFileSync(process.execPath, [GRAPH_BIN, '--cwd', dir2, '--cycles'], { encoding: 'utf8' }).trim();
+        assert.ok(collapsed.includes('... (6 more)'));
+      } finally {
+        rmSync(dir2, { recursive: true, force: true });
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

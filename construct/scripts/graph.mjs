@@ -142,6 +142,48 @@ function stripCComments(src) {
   return src.replace(/(["'`])(?:\\.|(?!\1)[^\\])*\1|\/\/[^\n]*|\/\*[\s\S]*?\*\//g, (m, q) => (q === '`' ? '``' : q ? m : ' '));
 }
 
+function readWorkspacePackages(root, files) {
+  const pkgMap = new Map(); // pkgName -> { dir, mainEntries, exportsMap }
+  const seenDirs = new Set();
+  for (const f of files) {
+    let d = posix.dirname(f);
+    while (d && d !== '.' && !seenDirs.has(d)) {
+      seenDirs.add(d);
+      const p = join(root, d, 'package.json');
+      if (existsSync(p)) {
+        try {
+          const pkg = JSON.parse(readFileSync(p, 'utf8'));
+          if (pkg && typeof pkg.name === 'string' && pkg.name) {
+            const pickExport = (v) => {
+              if (typeof v === 'string') return [v];
+              if (v && typeof v === 'object') {
+                return ['import', 'default', 'types', 'require'].flatMap((k) => (typeof v[k] === 'string' ? [v[k]] : []));
+              }
+              return [];
+            };
+            const mainEntries = [];
+            const exportsMap = new Map();
+            if (typeof pkg.exports === 'string') mainEntries.push(pkg.exports);
+            else if (pkg.exports && typeof pkg.exports === 'object') {
+              for (const [k, v] of Object.entries(pkg.exports)) {
+                const cands = pickExport(v);
+                if (k === '.') mainEntries.push(...cands);
+                else if (k.startsWith('./') && cands.length) exportsMap.set(k.slice(2), cands);
+              }
+            }
+            for (const field of [pkg.module, pkg.main, pkg.types]) if (typeof field === 'string') mainEntries.push(field);
+            pkgMap.set(pkg.name, { dir: d, mainEntries, exportsMap });
+          }
+        } catch {}
+      }
+      const parent = posix.dirname(d);
+      if (parent === d) break;
+      d = parent;
+    }
+  }
+  return pkgMap;
+}
+
 function readTsPaths(root) {
   for (const name of ['tsconfig.json', 'jsconfig.json']) {
     const p = join(root, name);
@@ -287,6 +329,34 @@ export function extractImports(file, src, ctx, opts = {}) {
       if (ctx.tsPaths.baseUrl) {
         const full = posix.normalize(`${ctx.tsPaths.baseUrl}/${spec}`);
         if (resolveJsBase(full)) return;
+      }
+      if (ctx.workspacePkgs && ctx.workspacePkgs.size) {
+        let wsPkg = ctx.workspacePkgs.get(spec);
+        let sub = '';
+        if (!wsPkg) {
+          for (const [name, info] of ctx.workspacePkgs) {
+            if (spec.startsWith(`${name}/`)) { wsPkg = info; sub = spec.slice(name.length + 1); break; }
+          }
+        }
+        if (wsPkg) {
+          const tryRel = (rel) => {
+            const cleanRel = toPosix(rel).replace(/^\.\//, '');
+            if (resolveJsBase(posix.normalize(`${wsPkg.dir}/${cleanRel}`))) return true;
+            if (cleanRel.startsWith('dist/')) {
+              if (resolveJsBase(posix.normalize(`${wsPkg.dir}/src/${cleanRel.slice(5)}`))) return true;
+            }
+            return false;
+          };
+          if (!sub) {
+            for (const e of wsPkg.mainEntries) if (tryRel(e)) return;
+            if (tryRel('src/index') || tryRel('index')) return;
+          } else {
+            for (const e of wsPkg.exportsMap.get(sub) || []) if (tryRel(e)) return;
+            if (tryRel(sub) || tryRel(`src/${sub}`)) return;
+          }
+          recordUnresolved(spec);
+          return;
+        }
       }
       if (matchedAlias || spec.startsWith('@/') || spec.startsWith('~/') || spec.startsWith('#')) {
         recordUnresolved(spec);
@@ -449,7 +519,8 @@ function makeCtx(files, root) {
   }
   const { crates: rustCrates, srcRoots: rustSrcRoots } = root ? readRustCrates(root, files) : { crates: new Map(), srcRoots: [] };
   const tsPaths = root ? readTsPaths(root) : { baseUrl: '', paths: [] };
-  return { files: fileSet, goModule, goPkgFiles, rustCrates, rustSrcRoots, tsPaths };
+  const workspacePkgs = root ? readWorkspacePackages(root, files) : new Map();
+  return { files: fileSet, goModule, goPkgFiles, rustCrates, rustSrcRoots, tsPaths, workspacePkgs };
 }
 
 export function buildGraph(root, files, opts = {}) {
@@ -580,7 +651,7 @@ export function findCycles(graph) {
       if (!seen.has(key)) { seen.add(key); cycles.push(cyc); }
     }
   }
-  return cycles.sort((a, b) => a.join(' -> ').localeCompare(b.join(' -> ')));
+  return cycles.sort((a, b) => a.length - b.length || a.join(' -> ').localeCompare(b.join(' -> ')));
 }
 
 export function diffGraphs(baseGraph, currGraph, changedFiles, fanInThreshold = 5, root = null, hubGraph = currGraph, renameMap = new Map()) {
@@ -906,6 +977,14 @@ export function findOwners(root, terms, limit = 15) {
   return results.slice(0, limit);
 }
 
+function formatCycleLine(cyc, showAll = false) {
+  const hops = cyc.length - 1;
+  if (!showAll && hops > 10) {
+    return `${cyc.slice(0, 4).join(' -> ')} -> ... (${hops - 6} more) -> ${cyc.slice(-3).join(' -> ')}`;
+  }
+  return cyc.join(' -> ');
+}
+
 function formatUnresolvedNote(unresolved) {
   if (!unresolved || !unresolved.length) return null;
   const sample = unresolved.slice(0, 3).map((u) => `${u.file}: ${u.spec}`).join(', ');
@@ -913,34 +992,45 @@ function formatUnresolvedNote(unresolved) {
   return `note: ${unresolved.length} unresolved local/alias imports (${sample}${more})`;
 }
 
-function formatDiff(res) {
+function formatDiff(res, showAll = false) {
   const { newCycles, resolvedCycles = [], newCrossModuleEdges, hubs, unresolved = [] } = res;
   const note = formatUnresolvedNote(unresolved);
   if (!newCycles.length && !resolvedCycles.length && !newCrossModuleEdges.length && !hubs.length) {
     return note ? `clean\n${note}` : 'clean';
   }
   const lines = [];
+  const cap = (arr) => (showAll ? arr : arr.slice(0, 20));
   if (newCycles.length) {
+    const sorted = [...newCycles].sort((a, b) => a.length - b.length || a.join(' -> ').localeCompare(b.join(' -> ')));
+    const shown = cap(sorted);
     lines.push(`new cycles (${newCycles.length}):`);
-    for (const c of newCycles) lines.push(`  ${c.join(' -> ')}`);
+    for (const c of shown) lines.push(`  ${formatCycleLine(c, showAll)}`);
+    if (sorted.length > shown.length) lines.push(`  ... +${sorted.length - shown.length} more (pass --all for full list)`);
   }
   if (resolvedCycles.length) {
+    const sorted = [...resolvedCycles].sort((a, b) => a.length - b.length || a.join(' -> ').localeCompare(b.join(' -> ')));
+    const shown = cap(sorted);
     lines.push(`resolved cycles (${resolvedCycles.length}):`);
-    for (const c of resolvedCycles) lines.push(`  ${c.join(' -> ')}`);
+    for (const c of shown) lines.push(`  ${formatCycleLine(c, showAll)}`);
+    if (sorted.length > shown.length) lines.push(`  ... +${sorted.length - shown.length} more (pass --all for full list)`);
   }
   if (newCrossModuleEdges.length) {
+    const shown = cap(newCrossModuleEdges);
     lines.push(`new cross-module edges (${newCrossModuleEdges.length}):`);
-    for (const e of newCrossModuleEdges) {
+    for (const e of shown) {
       const more = e.count > e.examples.length ? `, +${e.count - e.examples.length} more` : '';
       lines.push(`  ${e.boundary} (${e.examples.join(', ')}${more})`);
     }
+    if (newCrossModuleEdges.length > shown.length) lines.push(`  ... +${newCrossModuleEdges.length - shown.length} more (pass --all for full list)`);
   }
   if (hubs.length) {
+    const shown = cap(hubs);
     lines.push(`high fan-in hubs touched (${hubs.length}):`);
-    for (const h of hubs) {
+    for (const h of shown) {
       const more = h.dependents > h.sample.length ? `, +${h.dependents - h.sample.length} more` : '';
       lines.push(`  ${h.file} (${h.dependents} dependents: ${h.sample.join(', ')}${more})`);
     }
+    if (hubs.length > shown.length) lines.push(`  ... +${hubs.length - shown.length} more (pass --all for full list)`);
   }
   if (note) lines.push(note);
   return lines.join('\n');
@@ -961,15 +1051,20 @@ function formatOwners(matches, total = matches.length) {
       lines.push(`  ${posix.basename(it.file)}${ex}`);
     }
   }
-  if (total > matches.length) lines.push(`... +${total - matches.length} more`);
+  if (total > matches.length) lines.push(`... +${total - matches.length} more (pass --all for full list)`);
   return lines.join('\n');
 }
 
-function formatCycles(cycles, unresolved = []) {
+function formatCycles(cycles, unresolved = [], showAll = false) {
   const note = formatUnresolvedNote(unresolved);
   if (!cycles.length) return note ? `clean\n${note}` : 'clean';
-  const lines = [`cycles (${cycles.length}):`];
-  for (const c of cycles) lines.push(`  ${c.join(' -> ')}`);
+  const sorted = [...cycles].sort((a, b) => a.length - b.length || a.join(' -> ').localeCompare(b.join(' -> ')));
+  const minHops = sorted[0].length - 1;
+  const maxHops = sorted[sorted.length - 1].length - 1;
+  const shown = showAll ? sorted : sorted.slice(0, 20);
+  const lines = [`cycles: ${sorted.length} total (shortest ${minHops}, longest ${maxHops} hops)`];
+  for (const c of shown) lines.push(`  ${formatCycleLine(c, showAll)}`);
+  if (sorted.length > shown.length) lines.push(`... +${sorted.length - shown.length} more (pass --all for full list)`);
   if (note) lines.push(note);
   return lines.join('\n');
 }
@@ -980,6 +1075,7 @@ function formatImpact(entries, showAll = false) {
     return note ? `clean\n${note}` : 'clean';
   }
   const lines = [];
+  let truncated = false;
   for (const e of entries) {
     const tests = e.tests || [];
     if (e.transitiveCount === 0 && !tests.length) { lines.push(`${e.file} (0 dependents)`); continue; }
@@ -990,28 +1086,54 @@ function formatImpact(entries, showAll = false) {
     }
     if (e.direct.length) {
       const shown = showAll ? e.direct : e.direct.slice(0, 20);
+      if (e.direct.length > shown.length) truncated = true;
       const more = e.direct.length > shown.length ? `, +${e.direct.length - shown.length} more` : '';
       lines.push(`  direct: ${shown.join(', ')}${more}`);
     }
     if (e.twoHop.length) {
       const shown = showAll ? e.twoHop : e.twoHop.slice(0, 6);
+      if (e.twoHop.length > shown.length) truncated = true;
       const more = e.twoHop.length > shown.length ? `, +${e.twoHop.length - shown.length} more` : '';
       lines.push(`  2-hop: ${shown.join(', ')}${more}`);
     }
     if (tests.length) {
       const shown = showAll ? tests : tests.slice(0, 8);
+      if (tests.length > shown.length) truncated = true;
       const more = tests.length > shown.length ? `, +${tests.length - shown.length} more` : '';
       lines.push(`  tests (${tests.length}): ${shown.join(', ')}${more}`);
     }
   }
+  if (truncated) lines.push('... pass --all for full list');
   if (note) lines.push(note);
   return lines.join('\n');
 }
 
+const HELP = `Usage: node graph.mjs <mode> [options]
+
+Fast, zero-dep codebase graph microscope (JS/TS, Python, Go, Rust).
+Prints facts, not verdicts; exits 0 with "clean" when quiet.
+
+Modes:
+  --diff [base]               New/resolved runtime cycles, first-time cross-module
+                              edges, and high fan-in hubs touched by the diff.
+                              Default: uncommitted changes vs HEAD; on a clean tree,
+                              merge-base with default branch (falling back to HEAD~1).
+  --impact <file> [file2...]  Pre-edit blast radius: direct, 2-hop, transitive prod
+                              dependents, plus test dependents.
+  --owners <term> [term2...]  Existing files and exported symbols matching terms.
+  --cycles                    All current runtime import cycles in the repo.
+
+Options:
+  --cwd <dir>     Run against another directory or repo (default: current dir)
+  --fan-in <n>    Hub dependent threshold for --diff (default: 5)
+  --all           Show full lists without truncation
+  --json          Output structured JSON
+  -h, --help      Show this help`;
+
 function main() {
   const args = process.argv.slice(2);
   if (args.includes('--help') || args.includes('-h')) {
-    console.log('Usage:\n  node graph.mjs --diff [base] [--fan-in <n>] [--json]\n  node graph.mjs --owners <term> [term2 ...] [--json]\n  node graph.mjs --impact <file> [file2 ...] [--all] [--json]\n  node graph.mjs --cycles [--json]');
+    console.log(HELP);
     process.exit(0);
   }
   let mode = null, baseArg = null, json = false, showAll = false, fanIn = 5, cwd = process.cwd();
@@ -1035,7 +1157,7 @@ function main() {
   try {
     if (mode === 'diff') {
       const res = runDiff(cwd, baseArg, fanIn);
-      console.log(json ? JSON.stringify(res, null, 2) : formatDiff(res));
+      console.log(json ? JSON.stringify(res, null, 2) : formatDiff(res, showAll));
     } else {
       let root = cwd;
       try { root = git(cwd, ['rev-parse', '--show-toplevel']).trim(); } catch {}
@@ -1043,10 +1165,10 @@ function main() {
         const unresolved = [];
         const cycles = findCycles(buildGraph(root, scanFiles(root), { includeTypeOnly: false, unresolved }));
         const prodUnresolved = unresolved.filter((u) => !isTestFile(u.file));
-        console.log(json ? JSON.stringify({ cycles, unresolved: prodUnresolved }, null, 2) : formatCycles(cycles, prodUnresolved));
+        console.log(json ? JSON.stringify({ cycles, unresolved: prodUnresolved }, null, 2) : formatCycles(cycles, prodUnresolved, showAll));
       } else if (mode === 'owners') {
         const allMatches = findOwners(root, terms, Infinity);
-        const shown = allMatches.slice(0, 15);
+        const shown = showAll ? allMatches : allMatches.slice(0, 15);
         console.log(json ? JSON.stringify(shown, null, 2) : formatOwners(shown, allMatches.length));
       } else {
         const entries = findImpact(root, terms);
