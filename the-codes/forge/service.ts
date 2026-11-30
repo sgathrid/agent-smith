@@ -374,7 +374,7 @@ export class ForgeService {
     const unrestrictedRequested = request.unrestricted;
     const unrestricted = effectiveUnrestricted(provider, unrestrictedRequested);
     const warnings: string[] = [];
-    assertClaudeAllowed(provider.name, request.model ?? this.harnessDefaults(provider.name).model);
+    assertClaudeAllowed(provider.name, request.model, this.harnessDefaults);
     const checked = await validateModelAndEffort(
       provider,
       request.model,
@@ -1361,7 +1361,7 @@ export class ForgeService {
       undefined,
       this.harnessDefaults(head.provider).model,
     );
-    assertClaudeAllowed(head.provider, ackModel);
+    this.assertContinuationAllowed(head, ackModel);
     if (provider !== null) {
       const checked = await validateModelAndEffort(
         provider,
@@ -1429,6 +1429,11 @@ export class ForgeService {
     };
   }
 
+  /** A continued worker keeps a model its harness reported earlier, so that id is checked when no other is known. */
+  private assertContinuationAllowed(head: ForgeManifest, expected: string | undefined): void {
+    assertClaudeAllowed(head.provider, expected ?? (head.modelSource === 'reported' ? head.model : undefined), this.harnessDefaults);
+  }
+
   private async coldStart(
     sender: MessageSender, head: ForgeManifest, entry: SteerEntry,
     env: Readonly<Record<string, string>> | undefined, warnings: string[],
@@ -1445,7 +1450,7 @@ export class ForgeService {
       undefined,
       this.harnessDefaults(head.provider).model,
     );
-    assertClaudeAllowed(head.provider, effectiveModel);
+    this.assertContinuationAllowed(head, effectiveModel);
     if (checkCatalog && (effectiveModel !== undefined || (effectiveEffort !== undefined && provider?.supportsEffort !== false))) {
       warnings.push(...checkAgainstCatalog(head.provider, effectiveModel, effectiveEffort, catalog));
     }

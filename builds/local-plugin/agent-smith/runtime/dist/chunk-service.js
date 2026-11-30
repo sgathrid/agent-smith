@@ -1195,29 +1195,28 @@ const ALLOW_CLAUDE_ENV = 'AGENT_SMITH_ALLOW_CLAUDE';
 function claudeAllowed(env = process.env) {
     return env[ALLOW_CLAUDE_ENV] === '1';
 }
-/** Providers available under the current Claude policy, in canonical order. */
+/** Harnesses offered under the current Claude policy, in canonical order. */
 function allowedProviders(env = process.env) {
     return claudeAllowed(env) ? providerNames() : providerNames().filter((name) => name !== 'claude');
 }
-const CLAUDE_MODEL = /^(claude|sonnet|opus|haiku|fable)(\b|[-_.\d])/;
-/** True for a Claude model id, bare (`claude-opus-5-5-high`, `sonnet`) or vendor-prefixed (`opencode/claude-sonnet-5-5`, `anthropic/x`, `amazon-bedrock/anthropic.claude-...`). */
+const CLAUDE_TOKEN = /(^|[^a-z])(claude|anthropic)([^a-z]|$)/;
+/** True when the id names Claude or Anthropic anywhere (`claude-opus-5-5-high`, `opencode/claude-sonnet-5-5`, `bedrock/us.anthropic.x`). */
 function isClaudeModel(model) {
-    if (model === undefined || model === null)
-        return false;
-    const id = model.trim().toLowerCase();
-    return id.split(/[/.:]/).some((segment) => segment === 'anthropic' || CLAUDE_MODEL.test(segment));
+    return typeof model === 'string' && CLAUDE_TOKEN.test(model.toLowerCase());
 }
 /** True when this provider/model pair would run Claude. */
 function isClaudeTarget(provider, model) {
     return provider === 'claude' || isClaudeModel(model);
 }
-/** Throws when the pair would run Claude and the user has not allowed it. */
-function assertClaudeAllowed(provider, model, env = process.env) {
-    if (claudeAllowed(env) || !isClaudeTarget(provider, model))
+/** Throws when the pair would run Claude and the user has not allowed it. An omitted model means the harness default. */
+function assertClaudeAllowed(provider, model, defaultsOf = getHarnessDefaults, env = process.env) {
+    if (claudeAllowed(env))
         return;
-    const what = provider === 'claude' ? 'provider claude' : `model "${model}" on ${provider}`;
-    const next = provider === 'claude' ? 'Choose another provider.' : 'Choose a non-Claude model.';
-    throw new Error(`${what} is not available: Claude models run natively here. ${next}`);
+    const effective = model ?? defaultsOf(provider).model;
+    if (!isClaudeTarget(provider, effective))
+        return;
+    const what = provider === 'claude' ? 'provider claude' : `model "${effective}" on ${provider}`;
+    throw new Error(`${what} is not available: Claude models run natively here.`);
 }
 /** The catalog without Claude models, or undefined for provider claude. A Claude default model is dropped. */
 function visibleCatalog(catalog, env = process.env) {
@@ -1237,6 +1236,15 @@ function visibleCatalog(catalog, env = process.env) {
         ...(keepDefault && defaultEffort !== undefined ? { defaultEffort } : {}),
         ...(keepDefault ? {} : { defaultSource: 'unknown' }),
     };
+}
+/** Aliases and role defaults without the ones that point at Claude. */
+function visibleAliases(described, env = process.env) {
+    if (claudeAllowed(env))
+        return described;
+    const aliases = described.aliases.filter((a) => !isClaudeTarget(a.provider, a.model));
+    const shown = new Set(aliases.map((a) => a.name));
+    const roleDefaults = Object.fromEntries(Object.entries(described.roleDefaults).filter(([, name]) => name !== undefined && shown.has(name)));
+    return { aliases, roleDefaults };
 }function failedReason(d) {
     if (d.status !== 'failed')
         return null;
@@ -1800,7 +1808,7 @@ class ForgeService {
         const unrestrictedRequested = request.unrestricted;
         const unrestricted = effectiveUnrestricted(provider, unrestrictedRequested);
         const warnings = [];
-        assertClaudeAllowed(provider.name, request.model ?? this.harnessDefaults(provider.name).model);
+        assertClaudeAllowed(provider.name, request.model, this.harnessDefaults);
         const checked = await validateModelAndEffort(provider, request.model, request.effort, request.lockHeldByCaller === true ? undefined : () => this.catalogFor(provider.name), unrestrictedRequested);
         const effort = checked.effort;
         warnings.push(...checked.warnings);
@@ -2756,7 +2764,7 @@ class ForgeService {
         }
         const provider = this.providerSafe(head.provider);
         const { modelExpected: ackModel, effort: effectiveEffort } = continuationModelAndEffort(head, [...undeliveredEntries(this.repo, headId), entry], undefined, this.harnessDefaults(head.provider).model);
-        assertClaudeAllowed(head.provider, ackModel);
+        this.assertContinuationAllowed(head, ackModel);
         if (provider !== null) {
             const checked = await validateModelAndEffort(provider, ackModel, effectiveEffort, checkCatalog ? async () => catalog : undefined, entry.overrides?.unrestricted);
             warnings.push(...checked.warnings);
@@ -2820,6 +2828,10 @@ class ForgeService {
             note,
         };
     }
+    /** A continued worker keeps a model its harness reported earlier, so that id is checked when no other is known. */
+    assertContinuationAllowed(head, expected) {
+        assertClaudeAllowed(head.provider, expected ?? (head.modelSource === 'reported' ? head.model : undefined), this.harnessDefaults);
+    }
     async coldStart(sender, head, entry, env, warnings, checkCatalog, catalog) {
         this.assertResumable(head);
         const workerId = head.workerId ?? head.jobId;
@@ -2827,7 +2839,7 @@ class ForgeService {
         const provider = this.providerSafe(head.provider);
         const pendingEntries = undeliveredEntries(this.repo, head.jobId);
         const { modelExpected: effectiveModel, effort: effectiveEffort } = continuationModelAndEffort(head, [...pendingEntries, entry], undefined, this.harnessDefaults(head.provider).model);
-        assertClaudeAllowed(head.provider, effectiveModel);
+        this.assertContinuationAllowed(head, effectiveModel);
         if (checkCatalog && (effectiveModel !== undefined || (effectiveEffort !== undefined && provider?.supportsEffort !== false))) {
             warnings.push(...checkAgainstCatalog(head.provider, effectiveModel, effectiveEffort, catalog));
         }
@@ -3303,4 +3315,4 @@ function describe(err) {
     if (err instanceof Error)
         return err.message;
     return String(err);
-}export{EFFORTS as E,ForgeService as F,MAX_WATCHED_FILES as M,allowedProviders as a,visibleCatalog as b,claudeAllowed as c,continuationModelAndEffort as d,getHarnessDefaults as e,failedReason as f,getCatalogs as g,assertClaudeAllowed as h,isClaudeTarget as i,validateModelAndEffort as j,launchPipeline as l,probeProviders as p,requireProvider as r,validateEnv as v};
+}export{EFFORTS as E,ForgeService as F,MAX_WATCHED_FILES as M,allowedProviders as a,visibleCatalog as b,continuationModelAndEffort as c,assertClaudeAllowed as d,validateModelAndEffort as e,failedReason as f,getCatalogs as g,visibleAliases as h,launchPipeline as l,probeProviders as p,requireProvider as r,validateEnv as v};

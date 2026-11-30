@@ -11,7 +11,6 @@ import { taskTitle } from '../forge/format.ts';
 import { STAGE_PROMPTS } from '../forge/modes.ts';
 import { startPipeline, cancelPipeline, pipelineRecordPath, readPipeline, writePipelineRecord } from '../forge/execute.ts';
 import { EFFORTS, type PipelineRun, type PipelineSpec, type Stage } from '../pipeline/types.ts';
-import { getHarnessDefaults } from '../providers/catalog.ts';
 import { allowedProviders, assertClaudeAllowed } from '../providers/claude-gate.ts';
 import { detectAvailable, missingProviders } from '../providers/registry.ts';
 import { allLadders } from './ladders.ts';
@@ -126,7 +125,7 @@ export async function cmdRun(args: RunArgs): Promise<number> {
   }
   for (const stage of spec.stages) {
     try {
-      assertClaudeAllowed(stage.provider, stage.model ?? getHarnessDefaults(stage.provider).model);
+      assertClaudeAllowed(stage.provider, stage.model);
     } catch (err) {
       process.stderr.write(`agent-smith: ${err instanceof Error ? err.message : String(err)}\n`);
       return EXIT.usage;

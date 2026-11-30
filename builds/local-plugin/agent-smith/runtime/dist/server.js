@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import process$1 from'node:process';import {randomUUID,randomBytes}from'node:crypto';import {readFileSync,existsSync,statSync,rmSync,writeFileSync,mkdirSync,linkSync,unlinkSync,renameSync,readdirSync}from'node:fs';import path from'node:path';import {l as livenessOf,L as LIVENESS_STATES,w as waitForChange,c as claimMarkerPath}from'./chunk-stale.js';import {f as failedReason,a as allowedProviders,E as EFFORTS$1,M as MAX_WATCHED_FILES,v as validateEnv,g as getCatalogs,b as visibleCatalog,c as claudeAllowed,i as isClaudeTarget,l as launchPipeline,d as continuationModelAndEffort,e as getHarnessDefaults,h as assertClaudeAllowed,r as requireProvider,j as validateModelAndEffort,p as probeProviders,F as ForgeService}from'./chunk-service.js';import {j as jobSummary,i as isTerminalStatus,h as hasTeam,t as teamCounts,c as classify,M as MODES$1,a as MODE_PRESETS,D as DEFAULT_TIMEOUT_MS,b as inheritContinuedProviders,S as STAGE_PROMPTS,v as validateSpec,s as startPipeline,r as readPipeline,m as missingPipelineError,d as jobDir,e as jobFile,F as FILES,f as readAcceptance,g as cancelPipeline,k as isWorkerIdle,p as providerNames,l as findProvider,n as effectiveDefaultUnrestricted,o as isMode,q as isTerminalForgeStatus}from'./chunk-normalize.js';import os from'node:os';import {execFile}from'node:child_process';import'node:url';import'node:timers/promises';import'node:fs/promises';import'node:readline';//#region rolldown:runtime
+import process$1 from'node:process';import {randomUUID,randomBytes}from'node:crypto';import {readFileSync,existsSync,statSync,rmSync,writeFileSync,mkdirSync,linkSync,unlinkSync,renameSync,readdirSync}from'node:fs';import path from'node:path';import {l as livenessOf,L as LIVENESS_STATES,w as waitForChange,c as claimMarkerPath}from'./chunk-stale.js';import {f as failedReason,a as allowedProviders,E as EFFORTS$1,M as MAX_WATCHED_FILES,v as validateEnv,g as getCatalogs,b as visibleCatalog,l as launchPipeline,c as continuationModelAndEffort,d as assertClaudeAllowed,r as requireProvider,e as validateModelAndEffort,h as visibleAliases,p as probeProviders,F as ForgeService}from'./chunk-service.js';import {j as jobSummary,i as isTerminalStatus,h as hasTeam,t as teamCounts,c as classify,M as MODES$1,a as MODE_PRESETS,D as DEFAULT_TIMEOUT_MS,b as inheritContinuedProviders,p as providerNames,S as STAGE_PROMPTS,v as validateSpec,s as startPipeline,r as readPipeline,m as missingPipelineError,d as jobDir,e as jobFile,F as FILES,f as readAcceptance,g as cancelPipeline,k as isWorkerIdle,l as findProvider,n as effectiveDefaultUnrestricted,o as isMode,q as isTerminalForgeStatus}from'./chunk-normalize.js';import os from'node:os';import {execFile}from'node:child_process';import'node:url';import'node:timers/promises';import'node:fs/promises';import'node:readline';//#region rolldown:runtime
 var __create = Object.create;
 var __defProp = Object.defineProperty;
 var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
@@ -25522,7 +25522,7 @@ function commonEfforts(lists) {
         if (best === undefined || entry.n > best.n)
             best = entry;
     return best?.list;
-}/** Providers Claude may name. Provider claude needs AGENT_SMITH_ALLOW_CLAUDE=1 (see providers/claude-gate.ts). */
+}/** Providers shown to Claude: schema enums, server instructions and list_capabilities. Arguments are parsed against the registry; providers/claude-gate.ts refuses Claude. */
 const PROVIDERS = allowedProviders();
 const EFFORTS = [...EFFORTS$1];
 const string = { type: 'string', minLength: 1 };
@@ -25831,7 +25831,7 @@ function parseStages(raw) {
                 throw new Error('consumes must be an array.');
             consumes = s.consumes.map(v => { const a = record(v, 'artifact'); keys(a, ['stage', 'path', 'label']); return { stage: text(a, 'stage', true), path: text(a, 'path', true), label: text(a, 'label') }; });
         }
-        return { name: text(s, 'name', true), agentName: text(s, 'agentName'), workerId: text(s, 'workerId'), conversation: text(s, 'conversation'), continues: text(s, 'continues'), provider: allowed(s, 'provider', allowedProviders()), model: text(s, 'model'), effort: allowed(s, 'effort', EFFORTS$1), prompt: text(s, 'prompt'), context: contextText(s), title: text(s, 'title'), role: text(s, 'role'), dependsOn, consumes, workDir: text(s, 'workDir'), resultPath: text(s, 'resultPath'), timeoutMs: number(s, 'timeoutMs'), routingPinned: boolean(s, 'routingPinned'), checks: parseChecks(s.checks), env: validateEnv(s.env, 'env') };
+        return { name: text(s, 'name', true), agentName: text(s, 'agentName'), workerId: text(s, 'workerId'), conversation: text(s, 'conversation'), continues: text(s, 'continues'), provider: allowed(s, 'provider', providerNames()), model: text(s, 'model'), effort: allowed(s, 'effort', EFFORTS$1), prompt: text(s, 'prompt'), context: contextText(s), title: text(s, 'title'), role: text(s, 'role'), dependsOn, consumes, workDir: text(s, 'workDir'), resultPath: text(s, 'resultPath'), timeoutMs: number(s, 'timeoutMs'), routingPinned: boolean(s, 'routingPinned'), checks: parseChecks(s.checks), env: validateEnv(s.env, 'env') };
     }));
 }/** Default providers and the default implement/review/moderate pipeline, chosen from what is installed. */
 async function discoverCatalogs(ctx, refresh = false) {
@@ -25858,36 +25858,13 @@ function defaultProvider(installed, onMany, discoveryError) {
         if (discoveryError !== undefined) {
             throw new Error(`Provider discovery failed (${discoveryError}).`);
         }
-        throw new Error(`No coding agent installed: install one of ${allowedProviders().join(', ')}.`);
+        throw new Error(`No coding agent installed: install one of ${PROVIDERS.join(', ')}.`);
     }
     if (installed.length > 1) {
         const list = installed.join(', ');
         throw new Error(onMany ? onMany(list) : `provider is required: installed are ${list}.`);
     }
     return installed[0];
-}
-function allowedRoleDefault(mode, modelConfig) {
-    if (!modelConfig)
-        return undefined;
-    const rd = resolveRequest({ mode }, modelConfig);
-    if (rd.source !== 'roleDefault' || !rd.provider)
-        return undefined;
-    return claudeAllowed() || !isClaudeTarget(rd.provider, rd.model) ? rd : undefined;
-}
-function buildDefaultStage(input, name, extra, usable, installed, effectiveError) {
-    const rd = allowedRoleDefault(name, input.modelConfig);
-    if (rd?.provider) {
-        return { name, provider: rd.provider, model: input.models?.[name] ?? rd.model, effort: input.efforts?.[name] ?? rd.effort, role: name, routingPinned: true, ...extra };
-    }
-    const provider = defaultProvider(installed, list => `pass stages with a provider each: installed are ${list}.`, effectiveError);
-    const cat = usable.find(c => c.provider === provider);
-    const cfg = cat?.defaultSource === 'harness-config';
-    return {
-        name, provider,
-        model: input.models?.[provider] ?? input.models?.[name] ?? (cfg ? cat?.defaultModel : undefined),
-        effort: input.efforts?.[name] ?? (cfg ? cat?.defaultEffort : undefined),
-        role: name, routingPinned: true, ...extra,
-    };
 }
 /** Default implement/review/moderate pipeline from installed providers; explicit `stages` pass through unchanged. */
 async function defaultMixedPipeline(input, catalogs) {
@@ -25901,10 +25878,21 @@ async function defaultMixedPipeline(input, catalogs) {
     const usable = cats.filter(c => c.probeFailed !== true);
     const installed = usable.map(c => c.provider);
     const effectiveError = discoveryError ?? (usable.length === 0 ? catalogFailureText(cats) : undefined);
+    const stage = (name, extra) => {
+        const rd = input.modelConfig ? resolveRequest({ mode: name }, input.modelConfig) : undefined;
+        if (rd?.source === 'roleDefault' && rd.provider) {
+            return { name, provider: rd.provider, model: input.models?.[name] ?? rd.model, effort: input.efforts?.[name] ?? rd.effort, role: name, routingPinned: true, ...extra };
+        }
+        const provider = defaultProvider(installed, list => `pass stages with a provider each: installed are ${list}.`, effectiveError);
+        const cat = usable.find(c => c.provider === provider);
+        const cfg = cat?.defaultSource === 'harness-config';
+        return { name, provider, model: input.models?.[provider] ?? input.models?.[name] ?? (cfg ? cat?.defaultModel : undefined),
+            effort: input.efforts?.[name] ?? (cfg ? cat?.defaultEffort : undefined), role: name, routingPinned: true, ...extra };
+    };
     const stages = [
-        buildDefaultStage(input, 'implement', { prompt: input.task }, usable, installed, effectiveError),
-        buildDefaultStage(input, 'review', { dependsOn: ['implement'], prompt: STAGE_PROMPTS.review }, usable, installed, effectiveError),
-        buildDefaultStage(input, 'moderate', { dependsOn: ['implement', 'review'], prompt: STAGE_PROMPTS.moderate }, usable, installed, effectiveError),
+        stage('implement', { prompt: input.task }),
+        stage('review', { dependsOn: ['implement'], prompt: STAGE_PROMPTS.review }),
+        stage('moderate', { dependsOn: ['implement', 'review'], prompt: STAGE_PROMPTS.moderate }),
     ];
     return { name: input.name, stages, workDir: input.workDir, concurrency: input.concurrency };
 }const REPORT_HEAD_CHARS = 8_000;
@@ -25959,22 +25947,20 @@ function fullStatus(detail, acceptance, now = Date.now()) {
     const reason = failedReason(detail);
     return { ...rest, ...(isTerminalStatus(detail.status) ? {} : { latestSummary, summarySource }), ...(reason !== null ? { reason } : {}), resumable: Boolean(detail.conversation), ...(live === null ? {} : { liveness: livenessView(live) }), taskStatus: taskStatus(detail.status), report: detail.report?.slice(0, REPORT_HEAD_CHARS) ?? null, reportTruncated: (detail.report?.length ?? 0) > REPORT_HEAD_CHARS, acceptance };
 }
-function isBlockedAlias(a) {
-    return !claudeAllowed() && isClaudeTarget(a.provider, a.model ?? getHarnessDefaults(a.provider).model);
-}
-function effectiveModelConfig(repo) {
-    const cfg = loadModelConfig({ repo });
-    if (claudeAllowed())
-        return cfg;
-    const roleDefaults = Object.fromEntries(Object.entries(cfg.roleDefaults).filter(([, alias]) => {
-        const a = alias ? cfg.aliases[alias] : undefined;
-        return a !== undefined && !isBlockedAlias(a);
-    }));
-    return { ...cfg, roleDefaults };
+/** Refuses a Claude target before any prompt or spawn, naming the alias or role default that chose it. */
+function assertTargetAllowed(provider, resolved) {
+    try {
+        assertClaudeAllowed(provider, resolved.model);
+    }
+    catch (err) {
+        if (!(err instanceof Error) || resolved.appliedAlias === undefined)
+            throw err;
+        throw new Error(`${err.message} It came from ${resolved.source === 'roleDefault' ? 'the role default' : 'alias'} "${resolved.appliedAlias}" in models.json; pass provider or model to choose another.`);
+    }
 }
 const listCapabilitiesTool = async (ctx, args) => {
     const fmt = format(args);
-    return structured(await listCapabilities(ctx, boolean(args, 'refresh') ?? false, fmt, allowed(args, 'provider', allowedProviders())), { compact: fmt === 'concise' });
+    return structured(await listCapabilities(ctx, boolean(args, 'refresh') ?? false, fmt, allowed(args, 'provider', PROVIDERS)), { compact: fmt === 'concise' });
 };
 function slimAck(ack) {
     const out = {
@@ -25997,9 +25983,9 @@ async function resolveDefaultProvider(ctx) {
         return defaultProvider(usable.map(c => c.provider), undefined, detail);
     }
     const probes = await probeProviders();
-    const allowedSet = allowedProviders();
-    const installed = probes.filter(p => p.status === 'installed' && allowedSet.includes(p.name)).map(p => p.name);
-    const failed = probes.filter(p => p.status === 'failed' && allowedSet.includes(p.name));
+    const shown = probes.filter(p => PROVIDERS.includes(p.name));
+    const installed = shown.filter(p => p.status === 'installed').map(p => p.name);
+    const failed = shown.filter(p => p.status === 'failed');
     const detail = installed.length === 0 && failed.length > 0
         ? failed.map(p => `${p.name}: ${p.reason ?? 'availability probe failed'}`).join('; ')
         : undefined;
@@ -26009,7 +25995,7 @@ async function spawnOne(ctx, args, preResolved, extraWarnings = []) {
     const mode = allowed(args, 'mode', MODES$1);
     if (mode === undefined)
         throw new Error(`mode is required; one of ${MODES$1.join(', ')}.`);
-    const rawProvider = preResolved ? preResolved.rawProvider : allowed(args, 'provider', allowedProviders());
+    const rawProvider = preResolved ? preResolved.rawProvider : allowed(args, 'provider', providerNames());
     const rawModel = preResolved ? preResolved.rawModel : text(args, 'model');
     const rawEffort = preResolved ? preResolved.rawEffort : allowed(args, 'effort', EFFORTS$1);
     let resolved;
@@ -26021,7 +26007,7 @@ async function spawnOne(ctx, args, preResolved, extraWarnings = []) {
         provider = preResolved.provider;
     }
     else {
-        const cfg = effectiveModelConfig(ctx.service.repo);
+        const cfg = loadModelConfig({ repo: ctx.service.repo });
         resolved = resolveRequest({ provider: rawProvider, model: rawModel, effort: rawEffort, mode }, cfg);
         cfgErrors = cfg.errors;
         provider = resolved.provider ?? await resolveDefaultProvider(ctx);
@@ -26031,7 +26017,7 @@ async function spawnOne(ctx, args, preResolved, extraWarnings = []) {
     const checks = parseChecks(args.checks);
     const request = { mode, prompt: text(args, 'prompt', true), context: contextText(args), files: filesList(args), checks, cwd: workingDirectory(args), name: text(args, 'name'), task: text(args, 'task'), provider, model: resolved.model, effort: resolved.effort, timeoutMs: number(args, 'timeoutMs'), conversation: text(args, 'conversation'), unrestricted: boolean(args, 'unrestricted'), env: validateEnv(args.env),
         ownerChecks: true, onPrepared: ctx.onJobPrepared };
-    assertClaudeAllowed(provider, request.model ?? getHarnessDefaults(provider).model);
+    assertTargetAllowed(provider, resolved);
     const gate = await confirmUnrestricted(ctx, [{
             unrestricted: request.unrestricted,
             provider,
@@ -26082,13 +26068,13 @@ async function inheritFrom(ctx, args) {
     }
     catch { }
     delete saved.name;
-    const cfg = effectiveModelConfig(ctx.service.repo);
+    const cfg = loadModelConfig({ repo: ctx.service.repo });
     const baseProvider = resolveRequest({
         provider: allowed(saved, 'provider', providerNames()),
         model: text(saved, 'model'),
         effort: allowed(saved, 'effort', EFFORTS$1),
         mode: allowed(saved, 'mode', MODES$1),
-    }, cfg).provider ?? detail.provider ?? undefined;
+    }, cfg).provider;
     const { from: _from, ...rest } = args;
     return overlay(saved, rest, baseProvider);
 }
@@ -26111,7 +26097,7 @@ const spawnJob = async (ctx, args) => {
     filesList(shared);
     parseChecks(shared.checks);
     const cwd = workingDirectory(shared);
-    const validProviders = allowedProviders();
+    const validProviders = providerNames();
     text(shared, 'name');
     text(shared, 'task');
     allowed(shared, 'provider', validProviders);
@@ -26133,7 +26119,7 @@ const spawnJob = async (ctx, args) => {
     const names = variants.map(v => text(v, 'name') ?? [stem, text(v, 'provider') ?? text(shared, 'provider'), text(v, 'model')].filter(Boolean).join('-').slice(0, 80));
     if (new Set(names).size !== names.length)
         throw new Error('variants need distinct names; pass name on each variant.');
-    const cfg = effectiveModelConfig(ctx.service.repo);
+    const cfg = loadModelConfig({ repo: ctx.service.repo });
     const baseProvider = resolveRequest({
         provider: allowed(shared, 'provider', validProviders),
         model: text(shared, 'model'),
@@ -26151,7 +26137,7 @@ const spawnJob = async (ctx, args) => {
         const rawEffort = allowed(r, 'effort', EFFORTS$1);
         const resolved = resolveRequest({ provider: rawProvider, model: rawModel, effort: rawEffort, mode }, cfg);
         const provider = resolved.provider ?? await getFallbackProvider();
-        assertClaudeAllowed(provider, resolved.model ?? getHarnessDefaults(provider).model);
+        assertTargetAllowed(provider, resolved);
         preResolved.push({ provider, resolved, cfgErrors: cfg.errors, rawProvider, rawModel, rawEffort });
     }
     const gate = await confirmUnrestricted(ctx, requests.map((r, i) => ({
@@ -26198,7 +26184,7 @@ const followUp = async (ctx, args) => {
             const modelArg = request.model === 'default' ? undefined : (request.model ?? inherited.modelExpected);
             const effortArg = request.effort === 'default' ? undefined : request.effort;
             if (modelArg !== undefined || effortArg !== undefined) {
-                const cfg = effectiveModelConfig(ctx.service.repo);
+                const cfg = loadModelConfig({ repo: ctx.service.repo });
                 const resolved = resolveRequest({ provider: provider || undefined, model: modelArg, effort: effortArg }, cfg);
                 Object.assign(request, {
                     ...(request.model !== undefined && request.model !== 'default' ? { model: resolved.model } : {}),
@@ -26207,10 +26193,7 @@ const followUp = async (ctx, args) => {
                 notes.push(...resolved.warnings, ...cfg.errors.map(e => `models.json: ${e}`));
             }
         }
-        const effectiveModel = request.model === 'default'
-            ? getHarnessDefaults(provider).model
-            : (request.model ?? continuationModelAndEffort(head, [], undefined, getHarnessDefaults(provider).model).modelExpected);
-        assertClaudeAllowed(provider, effectiveModel);
+        assertClaudeAllowed(provider, request.model === 'default' ? undefined : (request.model ?? head.model));
         const gate = await confirmUnrestricted(ctx, [{
                 unrestricted: request.unrestricted,
                 provider,
@@ -26416,7 +26399,7 @@ async function validatePipelineStages(ctx, stages) {
     for (const stage of stages) {
         try {
             const provider = requireProvider(stage.provider);
-            assertClaudeAllowed(provider.name, stage.model ?? getHarnessDefaults(provider.name).model);
+            assertClaudeAllowed(provider.name, stage.model);
             const checked = await validateModelAndEffort(provider, stage.model, stage.effort, () => catalogOf(provider.name));
             warnings.push(...checked.warnings.map(w => `stage '${stage.name}': ${w}`));
         }
@@ -26431,7 +26414,7 @@ const runPipeline = async (ctx, args) => {
     keys(raw, ['name', 'task', 'workDir', 'concurrency', 'unrestricted', 'stages']);
     const stages = parseStages(raw.stages);
     const task = text(raw, 'task', stages === undefined);
-    const spec = await defaultMixedPipeline({ name: text(raw, 'name', true), task: task ?? '', stages, workDir: text(raw, 'workDir') ?? ctx.service.repo, concurrency: number(raw, 'concurrency', 32), modelConfig: effectiveModelConfig(ctx.service.repo) }, ctx.catalogs);
+    const spec = await defaultMixedPipeline({ name: text(raw, 'name', true), task: task ?? '', stages, workDir: text(raw, 'workDir') ?? ctx.service.repo, concurrency: number(raw, 'concurrency', 32), modelConfig: loadModelConfig({ repo: ctx.service.repo }) }, ctx.catalogs);
     validateSpec(spec);
     const warnings = await validatePipelineStages(ctx, spec.stages);
     const unrestricted = boolean(raw, 'unrestricted');
@@ -26486,16 +26469,11 @@ async function listCapabilities(ctx, refresh, fmt, only) {
     const all = [
         ...cats.map(c => ({ name: c.provider, available: c.probeFailed !== true, defaultModel: c.defaultModel, defaultEffort: c.defaultEffort, defaultSource: c.defaultSource,
             models: c.models.map(m => ({ id: m.id, label: m.label, efforts: m.efforts, defaultEffort: m.defaultEffort })), source: c.source, stale: c.stale, verified: c.verified, ...(c.error ? { error: c.error } : {}) })),
-        ...allowedProviders().filter(n => !installed.has(n)).map(name => ({ name, available: false, models: [], defaultSource: 'unknown' })),
+        ...PROVIDERS.filter(n => !installed.has(n)).map(name => ({ name, available: false, models: [], defaultSource: 'unknown' })),
     ];
     const providers = only === undefined ? all : all.filter(p => p.name === only);
     const modelConfig = loadModelConfig({ repo: ctx.service.repo });
-    const described = describeAliases(modelConfig);
-    const hidden = new Set(described.aliases.filter(isBlockedAlias).map(a => a.name));
-    const aliases = {
-        aliases: described.aliases.filter(a => !hidden.has(a.name)),
-        roleDefaults: Object.fromEntries(Object.entries(described.roleDefaults).filter(([, a]) => !hidden.has(a))),
-    };
+    const aliases = visibleAliases(describeAliases(modelConfig));
     if (fmt === 'concise') {
         return {
             providers: conciseCapabilities(providers, only),

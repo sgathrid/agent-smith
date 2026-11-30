@@ -3,8 +3,9 @@ import { STAGE_PROMPTS } from '../../../forge/modes.ts';
 import { getCatalogs } from '../../../providers/catalog.ts';
 import { resolveRequest, type ModelConfig } from '../../../providers/aliases.ts';
 import type { ModelCatalog } from '../../../providers/types.ts';
-import { allowedProviders, claudeAllowed, isClaudeTarget, visibleCatalog } from '../../../providers/claude-gate.ts';
+import { visibleCatalog } from '../../../providers/claude-gate.ts';
 import type { Effort, PipelineSpec, Stage } from '../../../pipeline/types.ts';
+import { PROVIDERS } from './tool-defs.ts';
 
 export type CatalogSource = () => Promise<ModelCatalog[]>;
 export interface CatalogDiscovery {
@@ -36,7 +37,7 @@ export function defaultProvider(installed: readonly string[], onMany?: (list: st
     if (discoveryError !== undefined) {
       throw new Error(`Provider discovery failed (${discoveryError}).`);
     }
-    throw new Error(`No coding agent installed: install one of ${allowedProviders().join(', ')}.`);
+    throw new Error(`No coding agent installed: install one of ${PROVIDERS.join(', ')}.`);
   }
   if (installed.length > 1) { const list = installed.join(', '); throw new Error(onMany ? onMany(list) : `provider is required: installed are ${list}.`); }
   return installed[0]!;
@@ -46,36 +47,6 @@ export interface MixedSpecInput {
   readonly concurrency?: number; readonly models?: Readonly<Partial<Record<string, string>>>;
   readonly efforts?: Readonly<Partial<Record<string, Effort>>>; readonly stages?: readonly Stage[]; readonly modelConfig?: ModelConfig;
 }
-function allowedRoleDefault(mode: string, modelConfig?: ModelConfig) {
-  if (!modelConfig) return undefined;
-  const rd = resolveRequest({ mode }, modelConfig);
-  if (rd.source !== 'roleDefault' || !rd.provider) return undefined;
-  return claudeAllowed() || !isClaudeTarget(rd.provider, rd.model) ? rd : undefined;
-}
-
-function buildDefaultStage(
-  input: MixedSpecInput,
-  name: string,
-  extra: Partial<Stage>,
-  usable: readonly ModelCatalog[],
-  installed: readonly string[],
-  effectiveError?: string,
-): Stage {
-  const rd = allowedRoleDefault(name, input.modelConfig);
-  if (rd?.provider) {
-    return { name, provider: rd.provider, model: input.models?.[name] ?? rd.model, effort: input.efforts?.[name] ?? rd.effort as Effort | undefined, role: name, routingPinned: true, ...extra } as Stage;
-  }
-  const provider = defaultProvider(installed, list => `pass stages with a provider each: installed are ${list}.`, effectiveError);
-  const cat = usable.find(c => c.provider === provider);
-  const cfg = cat?.defaultSource === 'harness-config';
-  return {
-    name, provider,
-    model: input.models?.[provider] ?? input.models?.[name] ?? (cfg ? cat?.defaultModel : undefined),
-    effort: input.efforts?.[name] ?? (cfg ? cat?.defaultEffort as Effort | undefined : undefined),
-    role: name, routingPinned: true, ...extra,
-  } as Stage;
-}
-
 /** Default implement/review/moderate pipeline from installed providers; explicit `stages` pass through unchanged. */
 export async function defaultMixedPipeline(input: MixedSpecInput, catalogs?: CatalogSource): Promise<PipelineSpec> {
   if (input.stages) {
@@ -88,10 +59,20 @@ export async function defaultMixedPipeline(input: MixedSpecInput, catalogs?: Cat
   const usable = cats.filter(c => c.probeFailed !== true);
   const installed = usable.map(c => c.provider);
   const effectiveError = discoveryError ?? (usable.length === 0 ? catalogFailureText(cats) : undefined);
+  const stage = (name: string, extra: Partial<Stage>): Stage => {
+    const rd = input.modelConfig ? resolveRequest({ mode: name }, input.modelConfig) : undefined;
+    if (rd?.source === 'roleDefault' && rd.provider) {
+      return { name, provider: rd.provider, model: input.models?.[name] ?? rd.model, effort: input.efforts?.[name] ?? rd.effort as Effort | undefined, role: name, routingPinned: true, ...extra } as Stage;
+    }
+    const provider = defaultProvider(installed, list => `pass stages with a provider each: installed are ${list}.`, effectiveError); const cat = usable.find(c => c.provider === provider);
+    const cfg = cat?.defaultSource === 'harness-config';
+    return { name, provider, model: input.models?.[provider] ?? input.models?.[name] ?? (cfg ? cat?.defaultModel : undefined),
+      effort: input.efforts?.[name] ?? (cfg ? cat?.defaultEffort as Effort | undefined : undefined), role: name, routingPinned: true, ...extra } as Stage;
+  };
   const stages: Stage[] = [
-    buildDefaultStage(input, 'implement', { prompt: input.task }, usable, installed, effectiveError),
-    buildDefaultStage(input, 'review', { dependsOn: ['implement'], prompt: STAGE_PROMPTS.review }, usable, installed, effectiveError),
-    buildDefaultStage(input, 'moderate', { dependsOn: ['implement', 'review'], prompt: STAGE_PROMPTS.moderate }, usable, installed, effectiveError),
+    stage('implement', { prompt: input.task }),
+    stage('review', { dependsOn: ['implement'], prompt: STAGE_PROMPTS.review }),
+    stage('moderate', { dependsOn: ['implement', 'review'], prompt: STAGE_PROMPTS.moderate }),
   ];
   return { name: input.name, stages, workDir: input.workDir, concurrency: input.concurrency };
 }
