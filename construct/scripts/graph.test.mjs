@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { buildGraph, diffGraphs, findImpact, findOwners, moduleOf, runDiff } from './graph.mjs';
+import { buildGraph, diffGraphs, findCycles, findImpact, findOwners, moduleOf, runDiff } from './graph.mjs';
 
 const GRAPH_BIN = join(dirname(fileURLToPath(import.meta.url)), 'graph.mjs');
 
@@ -308,18 +308,20 @@ describe('multi-language import parsing', () => {
     }
   });
 
-  it('resolves Go local package imports via go.mod', () => {
+  it('resolves Go local package imports via go.mod to all non-test files in the package', () => {
     const dir = mkdtempSync(join(tmpdir(), 'construct-go-'));
     try {
       const files = {
         'go.mod': 'module example.com/demo\n\ngo 1.22\n',
         'cmd/app/main.go': 'package main\nimport (\n  "fmt"\n  "example.com/demo/pkg/store"\n)\nfunc main() {}\n',
-        'pkg/store/store.go': 'package store\nfunc Open() {}\n',
+        'pkg/store/a.go': 'package store\nfunc Open() {}\n',
+        'pkg/store/b.go': 'package store\nfunc Close() {}\n',
+        'pkg/store/store_test.go': 'package store\nfunc TestOpen() {}\n',
       };
       writeFiles(dir, files);
-      const srcFiles = ['cmd/app/main.go', 'pkg/store/store.go'];
+      const srcFiles = ['cmd/app/main.go', 'pkg/store/a.go', 'pkg/store/b.go', 'pkg/store/store_test.go'];
       const g = buildGraph(dir, srcFiles);
-      assert.deepEqual([...g.get('cmd/app/main.go')], ['pkg/store/store.go']);
+      assert.deepEqual([...g.get('cmd/app/main.go')].sort(), ['pkg/store/a.go', 'pkg/store/b.go']);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -411,5 +413,131 @@ describe('graph.mjs --impact and package-root grouping', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it('errors on --impact for directories, non-source files, and ignored paths, and shows tests separately', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'construct-impact-err-'));
+    try {
+      writeFiles(dir, {
+        'package.json': '{"name":"demo"}\n',
+        'src/core.ts': 'export const core = 1;\n',
+        'src/core.test.ts': "import { core } from './core';\nexport const t = core;\n",
+        'build/gen.ts': 'export const g = 1;\n',
+      });
+      const out = execFileSync(process.execPath, [GRAPH_BIN, '--cwd', dir, '--impact', 'src/core.ts'], { encoding: 'utf8' }).trim();
+      assert.ok(out.includes('tests (1): src/core.test.ts'));
+      assert.throws(() => execFileSync(process.execPath, [GRAPH_BIN, '--cwd', dir, '--impact', 'src'], { stdio: 'pipe' }));
+      assert.throws(() => execFileSync(process.execPath, [GRAPH_BIN, '--cwd', dir, '--impact', 'package.json'], { stdio: 'pipe' }));
+      assert.throws(() => execFileSync(process.execPath, [GRAPH_BIN, '--cwd', dir, '--impact', 'build/gen.ts'], { stdio: 'pipe' }));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('review hardening: aliases, unresolved notes, merge-base, renames, sanitizer, iterative Tarjan', () => {
+  it('resolves tsconfig paths aliases and reports remaining unresolved local/alias imports', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'construct-alias-'));
+    try {
+      writeFiles(dir, {
+        'tsconfig.json': '{\n  // comment\n  "compilerOptions": { "baseUrl": ".", "paths": { "@/*": ["src/*"] } }\n}\n',
+        'src/lib/util.ts': 'export const u = 1;\n',
+        'src/app.ts': "import { u } from '@/lib/util';\nimport { nope } from '@/lib/missing';\nexport const a = [u, nope];\n",
+      });
+      const [impact] = findImpact(dir, ['src/lib/util.ts']);
+      assert.deepEqual(impact.direct, ['src/app.ts']);
+      const out = execFileSync(process.execPath, [GRAPH_BIN, '--cwd', dir, '--cycles'], { encoding: 'utf8' }).trim();
+      assert.ok(out.includes('note: 1 unresolved local/alias imports'));
+      assert.ok(out.includes('@/lib/missing'));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('handles semicolon-free files, regex literals with /*, and string/template imports without false edges', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'construct-sanitize-'));
+    try {
+      const files = {
+        'src/a.ts': [
+          'export type Foo = number',
+          'const re = /\\/\\*/g',
+          'const s1 = "import { fake } from \'./fake\'"',
+          'const s2 = `import { fake } from "./fake"`',
+          "import { b } from './b'",
+          'export const a = [re, s1, s2, b]',
+        ].join('\n') + '\n',
+        'src/b.ts': 'export const b = 1\n',
+        'src/fake.ts': 'export const fake = 2\n',
+      };
+      writeFiles(dir, files);
+      const g = buildGraph(dir, Object.keys(files));
+      assert.deepEqual([...g.get('src/a.ts')], ['src/b.ts']);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('uses merge-base on feature branches and suppresses false cycles when renaming files in pre-existing cycles', () => {
+    const dir = makeTempRepo({
+      'src/old1.ts': "import { o2 } from './old2';\nexport const o1 = o2;\n",
+      'src/old2.ts': "import { o1 } from './old1';\nexport const o2 = o1;\n",
+      'src/a.ts': 'export const a = 1;\n',
+      'src/b.ts': 'export const b = 1;\n',
+    });
+    try {
+      execFileSync('git', ['branch', '-M', 'main'], { cwd: dir });
+      execFileSync('git', ['checkout', '-q', '-b', 'feat'], { cwd: dir });
+
+      // Commit 1 on feat: introduce a <-> b cycle
+      writeFiles(dir, {
+        'src/a.ts': "import { b } from './b';\nexport const a = b;\n",
+        'src/b.ts': "import { a } from './a';\nexport const b = a;\n",
+      });
+      execFileSync('git', ['add', '.'], { cwd: dir });
+      execFileSync('git', ['commit', '-q', '-m', 'add cycle'], { cwd: dir });
+
+      // Commit 2 on feat: rename old1.ts -> old1_renamed.ts (pre-existing cycle) + trivial touch
+      execFileSync('git', ['mv', 'src/old1.ts', 'src/old1_renamed.ts'], { cwd: dir });
+      writeFiles(dir, { 'src/old2.ts': "import { o1 } from './old1_renamed';\nexport const o2 = o1;\n" });
+      execFileSync('git', ['add', '.'], { cwd: dir });
+      execFileSync('git', ['commit', '-q', '-m', 'rename in pre-existing cycle'], { cwd: dir });
+
+      // On clean feature branch, default --diff compares merge-base(HEAD, main)..HEAD:
+      // must catch Commit 1's a <-> b cycle AND NOT report renamed old1_renamed <-> old2 as new or resolved!
+      const res = runDiff(dir, null, 5);
+      assert.equal(res.newCycles.length, 1);
+      assert.deepEqual(res.newCycles[0], ['src/a.ts', 'src/b.ts', 'src/a.ts']);
+      assert.equal(res.resolvedCycles.length, 0);
+
+      // Advance main with an unrelated cycle; --diff main must use merge-base so feat doesn't "resolve" main's cycle
+      execFileSync('git', ['checkout', '-q', 'main'], { cwd: dir });
+      writeFiles(dir, {
+        'src/m1.ts': "import { m2 } from './m2';\nexport const m1 = m2;\n",
+        'src/m2.ts': "import { m1 } from './m1';\nexport const m2 = m1;\n",
+      });
+      execFileSync('git', ['add', '.'], { cwd: dir });
+      execFileSync('git', ['commit', '-q', '-m', 'unrelated main cycle'], { cwd: dir });
+      execFileSync('git', ['checkout', '-q', 'feat'], { cwd: dir });
+
+      const vsMain = runDiff(dir, 'main', 5);
+      assert.equal(vsMain.resolvedCycles.length, 0);
+      assert.equal(vsMain.newCycles.length, 1);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('runs iterative Tarjan SCC on a 6,000-node import chain without stack overflow', () => {
+    const N = 6000;
+    const g = new Map();
+    for (let i = 0; i < N; i++) {
+      g.set(`f${i}.ts`, new Set(i + 1 < N ? [`f${i + 1}.ts`] : []));
+    }
+    assert.deepEqual(findCycles(g), []);
+    // Close a 2-node cycle at the very tail of the 6,000-node chain
+    g.get(`f${N - 1}.ts`).add(`f${N - 2}.ts`);
+    const cycles = findCycles(g);
+    assert.equal(cycles.length, 1);
+    assert.deepEqual(cycles[0], [`f${N - 2}.ts`, `f${N - 1}.ts`, `f${N - 2}.ts`]);
   });
 });
