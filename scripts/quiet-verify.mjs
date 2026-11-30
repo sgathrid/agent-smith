@@ -3,31 +3,27 @@
  * quiet-verify.mjs — silent-on-pass wrapper for repo verification.
  *
  * Swallows passing test/check noise and prints a single concise line on exit 0.
- * On failure, prints only the relevant error lines (capped cleanly) to stderr
- * and exits non-zero.
+ * On failure, extracts failing test blocks / error output (capped cleanly) to
+ * stderr and exits non-zero.
  *
  * Modes:
  *   (default)    typecheck + full node tests + construct check
- *   --changed    only checks relevant to uncommitted git changes (typecheck +
- *                targeted tests for changed modules, and/or construct check)
  *   --fast       typecheck + construct check (skips full test suite)
  *   --construct  construct check only
+ *   --plugin     plugin validate + plugin engine tests quietly
  *   --cwd <dir>  run in the given repo/worktree directory (defaults to git root of cwd)
  */
 import { spawnSync } from 'node:child_process';
-import { existsSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const MAX_LINES = 80;
 const MAX_CHARS = 6000;
-const TEST_FILE_RE = /\.(?:test|node-test)\.(?:ts|mjs)$/;
 
 export const USAGE = `Usage: node scripts/quiet-verify.mjs [options]
 
 Options:
-  --changed      Run only checks relevant to uncommitted git changes
   --fast         Run typecheck and construct check (skip full test suite)
   --construct    Run construct check only
   --plugin       Run plugin validate + plugin engine tests quietly
@@ -39,26 +35,77 @@ export function formatDuration(ms) {
   return `${(ms / 1000).toFixed(1)}s`;
 }
 
+const PASS_LINE_RE = /^\s*(?:✔\s|\(pass\)\s|ok\s+\d+\b)/;
+const FAIL_START_RE = /^\s*(?:✖\s|\(fail\)\s|not ok\s+\d+\b)/;
+const INFO_SKIP_RE = /^\s*ℹ (?:tests|suites|pass|cancelled|skipped|todo|duration_ms)\b/;
+const FAIL_SUMMARY_RE = /^\s*(?:ℹ fail\b|\d+ fail\b)/;
+
 /**
- * Strip noisy passing lines from `node --test` output so only failures,
- * diagnostics, and failure summary lines remain.
+ * Extract failing test blocks and failure summaries from noisy test output so
+ * earlier passing tests and their console logs never crowd out real failures.
+ * Returns { text, structured } where `structured` indicates whether explicit
+ * failure blocks were found (vs. an unstructured crash needing tail capping).
  */
-export function filterTestOutput(text) {
+export function extractTestFailures(text) {
   const lines = text.split(/\r?\n/);
-  const kept = [];
-  for (const line of lines) {
-    // Skip passing test lines and verbose node:test info lines that aren't failures.
-    if (/^\s*(?:✔\s|\(pass\)\s)/.test(line)) continue;
-    if (/^\s*ℹ (?:tests|suites|pass|cancelled|skipped|todo|duration_ms)\b/.test(line)) continue;
-    kept.push(line);
+
+  // 1. Node's built-in `✖ failing tests:` summary lists every failing test and
+  // its assertion details at the end of the run with zero passing-test noise.
+  const summaryIdx = lines.findIndex((line) => /^\s*✖ failing tests:\s*$/.test(line));
+  if (summaryIdx !== -1) {
+    const kept = [];
+    for (let i = summaryIdx; i < lines.length; i++) {
+      if (INFO_SKIP_RE.test(lines[i])) continue;
+      kept.push(lines[i]);
+    }
+    return { text: kept.join('\n').trim(), structured: true };
   }
-  return kept.join('\n').trim();
+
+  // 2. Otherwise, collect explicit failure blocks (`✖ ...`, `(fail) ...`,
+  // `not ok ...`) plus their indented/attached assertion lines and fail counts.
+  const blocks = [];
+  let inFailure = false;
+  for (const line of lines) {
+    if (FAIL_START_RE.test(line)) {
+      inFailure = true;
+      blocks.push(line);
+      continue;
+    }
+    if (FAIL_SUMMARY_RE.test(line)) {
+      inFailure = false;
+      blocks.push(line);
+      continue;
+    }
+    if (PASS_LINE_RE.test(line) || INFO_SKIP_RE.test(line)) {
+      inFailure = false;
+      continue;
+    }
+    if (inFailure) {
+      // Non-indented non-empty lines after a blank line usually belong to the
+      // next test's console output; indented lines and stack frames stay attached.
+      if (line === '' || /^\s/.test(line) || /^(?:AssertionError|Error|TypeError|RangeError|SyntaxError|ReferenceError|\s*at\s|Expected|Received|\+|-)/.test(line)) {
+        blocks.push(line);
+      } else {
+        inFailure = false;
+      }
+    }
+  }
+  const blockText = blocks.join('\n').trim();
+  if (blockText) {
+    return { text: blockText, structured: true };
+  }
+
+  // 3. Unstructured failure (e.g. crash before any test ran): drop passing lines
+  // and signal tail capping so the crash traceback at the bottom survives.
+  const fallback = lines.filter((line) => !PASS_LINE_RE.test(line) && !INFO_SKIP_RE.test(line)).join('\n').trim();
+  return { text: fallback, structured: false };
 }
 
 /**
  * Cap failure output by line count and character count so it never floods context.
+ * When `fromEnd` is true, preserves the tail (useful for unstructured crash logs).
  */
-export function capOutput(text, { maxLines = MAX_LINES, maxChars = MAX_CHARS } = {}) {
+export function capOutput(text, { maxLines = MAX_LINES, maxChars = MAX_CHARS, fromEnd = false } = {}) {
   const trimmed = text.trim();
   if (!trimmed) return '';
 
@@ -67,104 +114,27 @@ export function capOutput(text, { maxLines = MAX_LINES, maxChars = MAX_CHARS } =
   let truncatedLines = 0;
 
   if (lines.length > maxLines) {
-    out = lines.slice(0, maxLines).join('\n');
     truncatedLines = lines.length - maxLines;
+    out = fromEnd ? lines.slice(-maxLines).join('\n') : lines.slice(0, maxLines).join('\n');
   } else {
     out = trimmed;
   }
 
   if (out.length > maxChars) {
+    if (fromEnd) {
+      out = out.slice(-maxChars).trimStart();
+      return `... (earlier output truncated at ${maxChars} chars)\n${out}`;
+    }
     out = out.slice(0, maxChars).trimEnd();
     return `${out}\n... (output truncated at ${maxChars} chars)`;
   }
 
   if (truncatedLines > 0) {
-    return `${out}\n... (${truncatedLines} more lines truncated)`;
+    return fromEnd
+      ? `... (${truncatedLines} earlier lines truncated)\n${out}`
+      : `${out}\n... (${truncatedLines} more lines truncated)`;
   }
   return out;
-}
-
-/**
- * Parse file paths from `git status --porcelain` output.
- */
-export function parsePorcelainPaths(output) {
-  const paths = [];
-  for (const raw of output.split(/\r?\n/)) {
-    if (raw.length < 4) continue;
-    let file = raw.slice(3).trim();
-    const arrow = file.lastIndexOf(' -> ');
-    if (arrow !== -1) file = file.slice(arrow + 4).trim();
-    if (file.startsWith('"') && file.endsWith('"')) {
-      try { file = JSON.parse(file); } catch { file = file.slice(1, -1); }
-    }
-    if (file) paths.push(file);
-  }
-  return paths;
-}
-
-function listTestsInDir(absDir, repoRoot) {
-  if (!existsSync(absDir)) return [];
-  const found = [];
-  try {
-    for (const entry of readdirSync(absDir, { withFileTypes: true })) {
-      if (entry.isFile() && TEST_FILE_RE.test(entry.name)) {
-        found.push(path.relative(repoRoot, path.join(absDir, entry.name)).replaceAll('\\', '/'));
-      }
-    }
-  } catch {
-    // Directory unreadable or removed; ignore.
-  }
-  return found;
-}
-
-function isInsideDir(candidate, parent) {
-  const rel = path.relative(parent, candidate);
-  return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
-}
-
-/**
- * Given changed repo-relative paths, choose which verification steps to run.
- */
-export function selectChangedChecks(changedPaths, repoRoot = REPO_ROOT) {
-  let typecheck = false;
-  let construct = false;
-  const testFiles = new Set();
-  const theCodesRoot = path.join(repoRoot, 'the-codes');
-
-  for (const rel of changedPaths) {
-    const normalized = rel.replaceAll('\\', '/');
-    if (normalized.startsWith('construct/')) {
-      construct = true;
-    }
-    if (
-      normalized.startsWith('the-codes/') ||
-      normalized === 'tsconfig.json' ||
-      normalized === 'package.json'
-    ) {
-      typecheck = true;
-    }
-    if (TEST_FILE_RE.test(normalized) && existsSync(path.join(repoRoot, normalized))) {
-      testFiles.add(normalized);
-      continue;
-    }
-    if (normalized.startsWith('the-codes/')) {
-      const absDir = path.dirname(path.join(repoRoot, normalized));
-      const parentDir = path.dirname(absDir);
-      const searchDirs = [
-        absDir,
-        path.join(absDir, '__tests__'),
-        path.join(absDir, 'tests'),
-      ];
-      if (isInsideDir(parentDir, theCodesRoot)) {
-        searchDirs.push(path.join(parentDir, 'tests'), path.join(parentDir, '__tests__'));
-      }
-      for (const dir of searchDirs) {
-        for (const t of listTestsInDir(dir, repoRoot)) testFiles.add(t);
-      }
-    }
-  }
-
-  return { typecheck, construct, testFiles: [...testFiles].sort() };
 }
 
 /**
@@ -191,8 +161,6 @@ export function parseArgs(argv) {
     const arg = argv[i];
     if (arg === '-h' || arg === '--help') {
       help = true;
-    } else if (arg === '--changed') {
-      mode = 'changed';
     } else if (arg === '--fast') {
       mode = 'fast';
     } else if (arg === '--construct') {
@@ -275,31 +243,6 @@ export function runQuietVerify(argv = [], options = {}) {
       { name: 'typecheck', cmd: npmCommand(), args: ['--silent', 'run', 'typecheck'] },
       { name: 'construct', cmd: process.execPath, args: ['construct/scripts/check.mjs'] },
     );
-  } else if (parsed.mode === 'changed') {
-    const status = exec('git', ['status', '--porcelain'], cwd);
-    if (status.error || status.status !== 0) {
-      const msg = status.error?.message ?? (status.stderr || status.stdout || 'git status failed').trim();
-      return { code: 1, stdout: '', stderr: `✗ git status failed: ${msg}\n` };
-    }
-    const changed = parsePorcelainPaths(status.stdout ?? '');
-    const selected = selectChangedChecks(changed, cwd);
-    if (!selected.typecheck && !selected.construct && selected.testFiles.length === 0) {
-      return { code: 0, stdout: '✓ verify skipped (no relevant changes)\n', stderr: '' };
-    }
-    if (selected.typecheck) {
-      steps.push({ name: 'typecheck', cmd: npmCommand(), args: ['--silent', 'run', 'typecheck'] });
-    }
-    if (selected.testFiles.length > 0) {
-      steps.push({
-        name: 'tests',
-        isTest: true,
-        cmd: process.execPath,
-        args: ['scripts/testing/run.mjs', ...selected.testFiles],
-      });
-    }
-    if (selected.construct) {
-      steps.push({ name: 'construct', cmd: process.execPath, args: ['construct/scripts/check.mjs'] });
-    }
   } else {
     steps.push(
       { name: 'typecheck', cmd: npmCommand(), args: ['--silent', 'run', 'typecheck'] },
@@ -316,8 +259,13 @@ export function runQuietVerify(argv = [], options = {}) {
     if (res.error || code !== 0) {
       const elapsed = formatDuration(now() - start);
       const combined = [res.error?.message, res.stderr, res.stdout].filter(Boolean).join('\n');
-      const cleaned = (step.isTest || step.isPluginTest) ? filterTestOutput(combined) : combined;
-      const capped = capOutput(cleaned);
+      let capped;
+      if (step.isTest || step.isPluginTest) {
+        const extracted = extractTestFailures(combined);
+        capped = capOutput(extracted.text, { fromEnd: !extracted.structured });
+      } else {
+        capped = capOutput(combined);
+      }
       const body = capped ? `\n${capped}\n` : '\n';
       return {
         code: code === 0 ? 1 : code,
