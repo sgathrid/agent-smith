@@ -60,7 +60,7 @@ import {
   checkAgainstCatalog, validateModelAndEffort, resolveTimeoutMs, ENV_KEYS_FILE, modeError, requireProvider, turnStartInput,
   type FollowUpRequest, type MessageAck, type SpawnAck, type SpawnRequest, type SteerRequest, type TrackedSpawn, type TurnSpec,
 } from './spawn-request.ts';
-import { assertClaudeAllowed } from '../providers/claude-gate.ts';
+import { assertClaudeAllowed, visibleCatalog } from '../providers/claude-gate.ts';
 import { toSummary, type JobDetail, type JobSummary, type ListFilter } from './summary.ts';
 import {
   appendSteerEntry, buildSteeredPrompt, discardedWarning, notSentWarning, undeliveredEntries, liveDeliverable, liveMessageText, readConsumedCount, readDiscardCut,
@@ -326,7 +326,8 @@ export class ForgeService {
       const warm = this.catalogWarm;
       const all = await Promise.race([warm ?? this.catalogSource([provider]), timeout]);
       if (all !== undefined) this.catalogSeen = true;
-      return all?.find((c) => c.provider === provider) ?? (warm === undefined ? all?.[0] : undefined);
+      const found = all?.find((c) => c.provider === provider) ?? (warm === undefined ? all?.[0] : undefined);
+      return found === undefined ? undefined : visibleCatalog(found);
     } catch {
       return undefined;
     } finally {

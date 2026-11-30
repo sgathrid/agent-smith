@@ -24,13 +24,13 @@ import { validateSpec } from '../../../pipeline/pipeline.ts';
 import { EFFORTS, validateEnv, type Stage } from '../../../pipeline/types.ts';
 import { MODES, MODE_PRESETS, isMode as isModeName } from '../../../forge/modes.ts';
 import { requireProvider, validateModelAndEffort } from '../../../forge/spawn-request.ts';
-import { assertClaudeAllowed, claudeAllowed, isClaudeTarget } from '../../../providers/claude-gate.ts';
+import { allowedProviders, assertClaudeAllowed, claudeAllowed, isClaudeTarget } from '../../../providers/claude-gate.ts';
 import { getCatalogs, getHarnessDefaults, probeProviders } from '../../../providers/catalog.ts';
 import { effectiveDefaultUnrestricted, findProvider, providerNames } from '../../../providers/registry.ts';
 import type { ModelCatalog } from '../../../providers/types.ts';
-import { loadModelConfig, resolveRequest, describeAliases } from '../../../providers/aliases.ts';
+import { loadModelConfig, resolveRequest, describeAliases, type ModelConfig } from '../../../providers/aliases.ts';
 import { CONCISE_LIST_LIMIT, EARLIER_TURNS_CAP, conciseCapabilities, conciseRow, conciseStatus, concisePipeline, earlierTurn, jobDiff, jobLiveness, livenessView, parseSince, taskStatus, withTeamCounts, withWorkerBaseline, withWorkerFiles, type ResponseFormat } from './views.ts';
-import { PROVIDERS, TOOL_DEFS, MAX_WAIT_MS } from './tool-defs.ts';
+import { TOOL_DEFS, MAX_WAIT_MS } from './tool-defs.ts';
 import { allowed, boolean, contextText, filesList, format, keys, number, parseChecks, parseStages, record, text, workingDirectory } from './args.ts';
 import { catalogFailureText, defaultMixedPipeline, defaultProvider, discoverCatalogs, type CatalogSource } from './stage-defaults.ts';
 
@@ -111,9 +111,25 @@ export function fullStatus(detail: JobDetail, acceptance: ReturnType<typeof read
 type Args = Record<string, unknown>;
 type Handler = (ctx: HandlerContext, args: Args) => Promise<ToolOutcome>;
 
+function isBlockedAlias(a: { provider: string; model?: string }): boolean {
+  return !claudeAllowed() && isClaudeTarget(a.provider, a.model ?? getHarnessDefaults(a.provider).model);
+}
+
+function effectiveModelConfig(repo: string): ModelConfig {
+  const cfg = loadModelConfig({ repo });
+  if (claudeAllowed()) return cfg;
+  const roleDefaults = Object.fromEntries(
+    Object.entries(cfg.roleDefaults).filter(([, alias]) => {
+      const a = alias ? cfg.aliases[alias] : undefined;
+      return a !== undefined && !isBlockedAlias(a);
+    }),
+  );
+  return { ...cfg, roleDefaults };
+}
+
 const listCapabilitiesTool: Handler = async (ctx, args) => {
   const fmt = format(args);
-  return structured(await listCapabilities(ctx, boolean(args, 'refresh') ?? false, fmt, allowed(args, 'provider', PROVIDERS)), { compact: fmt === 'concise' });
+  return structured(await listCapabilities(ctx, boolean(args, 'refresh') ?? false, fmt, allowed(args, 'provider', allowedProviders())), { compact: fmt === 'concise' });
 };
 
 export function slimAck(ack: SpawnAck) {
@@ -138,8 +154,9 @@ async function resolveDefaultProvider(ctx: HandlerContext): Promise<string> {
     return defaultProvider(usable.map(c => c.provider), undefined, detail);
   }
   const probes = await probeProviders();
-  const installed = probes.filter(p => p.status === 'installed' && PROVIDERS.includes(p.name)).map(p => p.name);
-  const failed = probes.filter(p => p.status === 'failed');
+  const allowedSet = allowedProviders();
+  const installed = probes.filter(p => p.status === 'installed' && allowedSet.includes(p.name)).map(p => p.name);
+  const failed = probes.filter(p => p.status === 'failed' && allowedSet.includes(p.name));
   const detail = installed.length === 0 && failed.length > 0
     ? failed.map(p => `${p.name}: ${p.reason ?? 'availability probe failed'}`).join('; ')
     : undefined;
@@ -157,7 +174,7 @@ interface PreResolvedSpawn {
 
 async function spawnOne(ctx: HandlerContext, args: Args, preResolved?: PreResolvedSpawn, extraWarnings: readonly string[] = []): Promise<Record<string, unknown>> {
   const mode = allowed(args, 'mode', MODES); if (mode === undefined) throw new Error(`mode is required; one of ${MODES.join(', ')}.`);
-  const rawProvider = preResolved ? preResolved.rawProvider : allowed(args, 'provider', PROVIDERS);
+  const rawProvider = preResolved ? preResolved.rawProvider : allowed(args, 'provider', allowedProviders());
   const rawModel = preResolved ? preResolved.rawModel : text(args, 'model');
   const rawEffort = preResolved ? preResolved.rawEffort : allowed(args, 'effort', EFFORTS);
   let resolved: ReturnType<typeof resolveRequest>;
@@ -168,7 +185,7 @@ async function spawnOne(ctx: HandlerContext, args: Args, preResolved?: PreResolv
     cfgErrors = preResolved.cfgErrors;
     provider = preResolved.provider;
   } else {
-    const cfg = loadModelConfig({ repo: ctx.service.repo });
+    const cfg = effectiveModelConfig(ctx.service.repo);
     resolved = resolveRequest({ provider: rawProvider, model: rawModel, effort: rawEffort, mode }, cfg);
     cfgErrors = cfg.errors;
     provider = resolved.provider ?? await resolveDefaultProvider(ctx);
@@ -178,6 +195,7 @@ async function spawnOne(ctx: HandlerContext, args: Args, preResolved?: PreResolv
   const checks = parseChecks(args.checks);
   const request = { mode, prompt: text(args, 'prompt', true)!, context: contextText(args), files: filesList(args), checks, cwd: workingDirectory(args), name: text(args, 'name'), task: text(args, 'task'), provider, model: resolved.model, effort: resolved.effort, timeoutMs: number(args, 'timeoutMs'), conversation: text(args, 'conversation'), unrestricted: boolean(args, 'unrestricted'), env: validateEnv(args.env),
     ownerChecks: true, onPrepared: ctx.onJobPrepared };
+  assertClaudeAllowed(provider, request.model ?? getHarnessDefaults(provider).model);
   const gate = await confirmUnrestricted(ctx, [{
     unrestricted: request.unrestricted,
     provider,
@@ -222,13 +240,13 @@ async function inheritFrom(ctx: HandlerContext, args: Args): Promise<{ args: Arg
   }
   try { saved.checks = JSON.parse(readFileSync(jobFile(ctx.service.repo, root, FILES.checksSpec), 'utf8')); } catch {}
   delete saved.name;
-  const cfg = loadModelConfig({ repo: ctx.service.repo });
+  const cfg = effectiveModelConfig(ctx.service.repo);
   const baseProvider = resolveRequest({
-    provider: allowed(saved, 'provider', PROVIDERS),
+    provider: allowed(saved, 'provider', providerNames()),
     model: text(saved, 'model'),
     effort: allowed(saved, 'effort', EFFORTS),
     mode: allowed(saved, 'mode', MODES),
-  }, cfg).provider;
+  }, cfg).provider ?? detail.provider ?? undefined;
   const { from: _from, ...rest } = args;
   return overlay(saved, rest, baseProvider);
 }
@@ -248,9 +266,10 @@ const spawnJob: Handler = async (ctx, args) => {
   filesList(shared);
   parseChecks(shared.checks);
   const cwd = workingDirectory(shared);
+  const validProviders = allowedProviders();
   text(shared, 'name');
   text(shared, 'task');
-  allowed(shared, 'provider', PROVIDERS);
+  allowed(shared, 'provider', validProviders);
   text(shared, 'model');
   allowed(shared, 'effort', EFFORTS);
   number(shared, 'timeoutMs');
@@ -261,16 +280,16 @@ const spawnJob: Handler = async (ctx, args) => {
   const variants = args.variants.map((raw, i) => {
     const v = record(raw, `variants[${i}]`);
     keys(v, [...VARIANT_KEYS]);
-    allowed(v, 'provider', PROVIDERS);
+    allowed(v, 'provider', validProviders);
     text(v, 'model');
     allowed(v, 'effort', EFFORTS);
     return v;
   });
   const names = variants.map(v => text(v, 'name') ?? [stem, text(v, 'provider') ?? text(shared, 'provider'), text(v, 'model')].filter(Boolean).join('-').slice(0, 80));
   if (new Set(names).size !== names.length) throw new Error('variants need distinct names; pass name on each variant.');
-  const cfg = loadModelConfig({ repo: ctx.service.repo });
+  const cfg = effectiveModelConfig(ctx.service.repo);
   const baseProvider = resolveRequest({
-    provider: allowed(shared, 'provider', PROVIDERS),
+    provider: allowed(shared, 'provider', validProviders),
     model: text(shared, 'model'),
     effort: allowed(shared, 'effort', EFFORTS),
     mode,
@@ -281,11 +300,12 @@ const spawnJob: Handler = async (ctx, args) => {
   const getFallbackProvider = async () => fallbackProvider ??= await resolveDefaultProvider(ctx);
   const preResolved: PreResolvedSpawn[] = [];
   for (const r of requests) {
-    const rawProvider = allowed(r, 'provider', PROVIDERS);
+    const rawProvider = allowed(r, 'provider', validProviders);
     const rawModel = text(r, 'model');
     const rawEffort = allowed(r, 'effort', EFFORTS);
     const resolved = resolveRequest({ provider: rawProvider, model: rawModel, effort: rawEffort, mode }, cfg);
     const provider = resolved.provider ?? await getFallbackProvider();
+    assertClaudeAllowed(provider, resolved.model ?? getHarnessDefaults(provider).model);
     preResolved.push({ provider, resolved, cfgErrors: cfg.errors, rawProvider, rawModel, rawEffort });
   }
   const gate = await confirmUnrestricted(
@@ -331,7 +351,7 @@ const followUp: Handler = async (ctx, args) => {
       const modelArg = request.model === 'default' ? undefined : (request.model ?? inherited.modelExpected);
       const effortArg = request.effort === 'default' ? undefined : request.effort;
       if (modelArg !== undefined || effortArg !== undefined) {
-        const cfg = loadModelConfig({ repo: ctx.service.repo });
+        const cfg = effectiveModelConfig(ctx.service.repo);
         const resolved = resolveRequest({ provider: provider || undefined, model: modelArg, effort: effortArg }, cfg);
         Object.assign(request, {
           ...(request.model !== undefined && request.model !== 'default' ? { model: resolved.model } : {}),
@@ -340,6 +360,10 @@ const followUp: Handler = async (ctx, args) => {
         notes.push(...resolved.warnings, ...cfg.errors.map(e => `models.json: ${e}`));
       }
     }
+    const effectiveModel = request.model === 'default'
+      ? getHarnessDefaults(provider).model
+      : (request.model ?? continuationModelAndEffort(head, [], undefined, getHarnessDefaults(provider).model).modelExpected);
+    assertClaudeAllowed(provider, effectiveModel);
     const gate = await confirmUnrestricted(ctx, [{
       unrestricted: request.unrestricted,
       provider,
@@ -530,7 +554,7 @@ async function validatePipelineStages(ctx: HandlerContext, stages: readonly Stag
 const runPipeline: Handler = async (ctx, args) => {
   const raw = record(args.spec, 'spec'); keys(raw, ['name', 'task', 'workDir', 'concurrency', 'unrestricted', 'stages']);
   const stages = parseStages(raw.stages); const task = text(raw, 'task', stages === undefined);
-  const spec = await defaultMixedPipeline({ name: text(raw, 'name', true)!, task: task ?? '', stages, workDir: text(raw, 'workDir') ?? ctx.service.repo, concurrency: number(raw, 'concurrency', 32), modelConfig: loadModelConfig({ repo: ctx.service.repo }) }, ctx.catalogs);
+  const spec = await defaultMixedPipeline({ name: text(raw, 'name', true)!, task: task ?? '', stages, workDir: text(raw, 'workDir') ?? ctx.service.repo, concurrency: number(raw, 'concurrency', 32), modelConfig: effectiveModelConfig(ctx.service.repo) }, ctx.catalogs);
   validateSpec(spec);
   const warnings = await validatePipelineStages(ctx, spec.stages);
   const unrestricted = boolean(raw, 'unrestricted');
@@ -582,12 +606,12 @@ async function listCapabilities(ctx: HandlerContext, refresh: boolean, fmt: Resp
   const all = [
     ...cats.map(c => ({ name: c.provider, available: c.probeFailed !== true, defaultModel: c.defaultModel, defaultEffort: c.defaultEffort, defaultSource: c.defaultSource,
       models: c.models.map(m => ({ id: m.id, label: m.label, efforts: m.efforts, defaultEffort: m.defaultEffort })), source: c.source, stale: c.stale, verified: c.verified, ...(c.error ? { error: c.error } : {}) })),
-    ...providerNames().filter(n => !installed.has(n) && PROVIDERS.includes(n)).map(name => ({ name, available: false, models: [], defaultSource: 'unknown' as const })),
+    ...allowedProviders().filter(n => !installed.has(n)).map(name => ({ name, available: false, models: [], defaultSource: 'unknown' as const })),
   ];
   const providers = only === undefined ? all : all.filter(p => p.name === only);
   const modelConfig = loadModelConfig({ repo: ctx.service.repo });
   const described = describeAliases(modelConfig);
-  const hidden = new Set(described.aliases.filter(a => !claudeAllowed() && isClaudeTarget(a.provider, a.model)).map(a => a.name));
+  const hidden = new Set(described.aliases.filter(isBlockedAlias).map(a => a.name));
   const aliases = {
     aliases: described.aliases.filter(a => !hidden.has(a.name)),
     roleDefaults: Object.fromEntries(Object.entries(described.roleDefaults).filter(([, a]) => !hidden.has(a!))),

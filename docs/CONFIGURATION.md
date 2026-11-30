@@ -22,14 +22,14 @@ entries are skipped and reported as `models.json: ...` ack `warnings` and
 {
   "aliases": {
     "fast":   { "provider": "codex",  "model": "gpt-5-mini", "effort": "low" },
-    "deep":   { "provider": "claude", "model": "opus" },
+    "deep":   { "provider": "codex",  "model": "gpt-5.4",    "effort": "high" },
     "gemini": { "provider": "agy" }
   },
   "roleDefaults": { "review": "deep", "moderate": "deep" }
 }
 ```
 
-- Alias name: `^[a-z0-9][a-z0-9._-]*$`. `provider` required, one of `agy|codex|opencode|claude|kimi`;
+- Alias name: `^[a-z0-9][a-z0-9._-]*$`. `provider` required, one of `agy|codex|opencode|claude|kimi` (`claude` and Claude models require `AGENT_SMITH_ALLOW_CLAUDE=1`);
   `model` and `effort` optional strings.
 - `roleDefaults` keys: `implement|review|moderate|verify`; value must name an alias.
 - Precedence: a project alias replaces a user alias of the same name wholesale (no field
@@ -56,6 +56,7 @@ Only variables the code reads.
 | `AGENT_SMITH_CODEX_BIN` | `providers/codex.ts` | `codex` | Same, for codex. |
 | `AGENT_SMITH_OPENCODE_BIN` | `providers/opencode.ts` | `opencode` | Same, for opencode. |
 | `AGENT_SMITH_CLAUDE_BIN` | `providers/claude.ts` | `claude` | Same, for the claude worker. |
+| `AGENT_SMITH_ALLOW_CLAUDE` | `providers/claude-gate.ts` | unset | `1` enables provider `claude` and Claude models served by other providers (hidden and refused by default because Claude runs natively in the host). |
 | `AGENT_SMITH_KIMI_BIN` | `providers/kimi.ts` | `kimi` | Same, for the kimi worker. |
 | `AGENT_SMITH_CODEX_SANDBOX` | `providers/codex.ts` | unset | `read-only`, `workspace-write` or `danger-full-access`; overrides every other codex sandbox choice (including `unrestricted` and a mode's read-only request). Other values ignored. Shown in the ack `sandbox` string. |
 | `AGENT_SMITH_CODEX_MODEL` | `providers/codex.ts` | unset | Appended as `-c model="<value>"` to every codex run when nonempty, in addition to any `--model` from the request. Not validated and not reflected in `modelResolved`. |
@@ -86,7 +87,7 @@ never a CLI call on the spawn path.
 | `agy` | `agy models` (base ids; effort composed as `<model>-<low|medium|high>` for those three efforts) | none (harness picks) |
 | `codex` | `codex debug models`; on failure `<codexHome>/models_cache.json` (marked `stale`) | `<codexHome>/config.toml` top-level `model`, `model_reasoning_effort` |
 | `opencode` | `opencode models` (`verified: false`; use `provider/model` ids) | none |
-| `claude` | static `fable`, `opus`, `sonnet`, `haiku` (efforts low/medium/high/xhigh/max) | `<claudeHome>/settings.json` top-level `model` (no effort) |
+| `claude` | static `fable`, `opus`, `sonnet`, `haiku` (efforts low/medium/high/xhigh/max; opt-in via `AGENT_SMITH_ALLOW_CLAUDE=1`) | `<claudeHome>/settings.json` top-level `model` (no effort) |
 | `kimi` | `kimi provider list --json` (keys of its `models` map are the aliases `--model` accepts; live-verified on 2.1.1) | `<kimiHome>/config.toml` top-level `default_model` (no per-run effort flag) |
 
 Sandbox posture per provider (recorded in `job.json`; the ack carries only `unrestricted` and `readOnlyEnforced`): agy default = `--dangerously-skip-permissions`
@@ -153,7 +154,7 @@ or `mcp__plugin_agent-smith_agent-smith__steer_job`, replace them with
 
 All tools reject unknown fields. Failures return `isError` with a sentence to act on.
 Efforts (`EFFORTS`): `low|medium|high|xhigh|max|ultra`; each model lists the efforts it
-accepts. Providers: `agy|codex|opencode|claude|kimi`. Tools marked structured also return
+accepts. Providers: `agy|codex|opencode|kimi` (`claude` with `AGENT_SMITH_ALLOW_CLAUDE=1`). Tools marked structured also return
 `structuredContent` (arrays wrapped as `{items}`) and declare a per-tool `outputSchema` that types the
 fields below and allows extra ones (`additionalProperties: true`); clients validate against it.
 

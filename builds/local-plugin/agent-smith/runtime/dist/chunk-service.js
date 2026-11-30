@@ -1183,19 +1183,29 @@ function turnStartInput(provider, spec, turn) {
         ...(turn.watchedFiles === undefined ? {} : { watchedFiles: turn.watchedFiles }),
         ...(turn.messages !== undefined && turn.messages.length > 0 ? { messages: turn.messages } : {}),
     };
-}const ALLOW_CLAUDE_ENV = 'AGENT_SMITH_ALLOW_CLAUDE';
+}/**
+ * providers/claude-gate.ts — Claude models through Agent Smith are off unless the user turns them on.
+ *
+ * The host already runs Claude natively, so a Claude model reached through Agent Smith (provider
+ * claude, or a Claude model served by agy, opencode or kimi) is refused and hidden from
+ * list_capabilities. The user enables it with AGENT_SMITH_ALLOW_CLAUDE=1 in the environment that
+ * starts the MCP server; there is no per-call override.
+ */
+const ALLOW_CLAUDE_ENV = 'AGENT_SMITH_ALLOW_CLAUDE';
 function claudeAllowed(env = process.env) {
     return env[ALLOW_CLAUDE_ENV] === '1';
 }
+/** Providers available under the current Claude policy, in canonical order. */
+function allowedProviders(env = process.env) {
+    return claudeAllowed(env) ? providerNames() : providerNames().filter((name) => name !== 'claude');
+}
 const CLAUDE_MODEL = /^(claude|sonnet|opus|haiku|fable)(\b|[-_.\d])/;
-/** True for a Claude model id, bare (`claude-opus-5-5-high`, `sonnet`) or vendor-prefixed (`opencode/claude-sonnet-5-5`, `anthropic/x`). */
+/** True for a Claude model id, bare (`claude-opus-5-5-high`, `sonnet`) or vendor-prefixed (`opencode/claude-sonnet-5-5`, `anthropic/x`, `amazon-bedrock/anthropic.claude-...`). */
 function isClaudeModel(model) {
     if (model === undefined || model === null)
         return false;
     const id = model.trim().toLowerCase();
-    if (id.startsWith('anthropic/'))
-        return true;
-    return id.split('/').some((segment) => CLAUDE_MODEL.test(segment));
+    return id.split(/[/.:]/).some((segment) => segment === 'anthropic' || CLAUDE_MODEL.test(segment));
 }
 /** True when this provider/model pair would run Claude. */
 function isClaudeTarget(provider, model) {
@@ -1206,7 +1216,8 @@ function assertClaudeAllowed(provider, model, env = process.env) {
     if (claudeAllowed(env) || !isClaudeTarget(provider, model))
         return;
     const what = provider === 'claude' ? 'provider claude' : `model "${model}" on ${provider}`;
-    throw new Error(`${what} is not available: Claude models run natively here. Choose a non-Claude model.`);
+    const next = provider === 'claude' ? 'Choose another provider.' : 'Choose a non-Claude model.';
+    throw new Error(`${what} is not available: Claude models run natively here. ${next}`);
 }
 /** The catalog without Claude models, or undefined for provider claude. A Claude default model is dropped. */
 function visibleCatalog(catalog, env = process.env) {
@@ -1743,7 +1754,8 @@ class ForgeService {
             const all = await Promise.race([warm ?? this.catalogSource([provider]), timeout]);
             if (all !== undefined)
                 this.catalogSeen = true;
-            return all?.find((c) => c.provider === provider) ?? (warm === undefined ? all?.[0] : undefined);
+            const found = all?.find((c) => c.provider === provider) ?? (warm === undefined ? all?.[0] : undefined);
+            return found === undefined ? undefined : visibleCatalog(found);
         }
         catch {
             return undefined;
@@ -3291,4 +3303,4 @@ function describe(err) {
     if (err instanceof Error)
         return err.message;
     return String(err);
-}export{EFFORTS as E,ForgeService as F,MAX_WATCHED_FILES as M,visibleCatalog as a,continuationModelAndEffort as b,claudeAllowed as c,assertClaudeAllowed as d,getHarnessDefaults as e,failedReason as f,getCatalogs as g,validateModelAndEffort as h,isClaudeTarget as i,launchPipeline as l,probeProviders as p,requireProvider as r,validateEnv as v};
+}export{EFFORTS as E,ForgeService as F,MAX_WATCHED_FILES as M,allowedProviders as a,visibleCatalog as b,claudeAllowed as c,continuationModelAndEffort as d,getHarnessDefaults as e,failedReason as f,getCatalogs as g,assertClaudeAllowed as h,isClaudeTarget as i,validateModelAndEffort as j,launchPipeline as l,probeProviders as p,requireProvider as r,validateEnv as v};

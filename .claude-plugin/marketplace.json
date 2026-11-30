@@ -3,7 +3,7 @@
   "owner": {
     "name": "Agent Smith"
   },
-  "description": "Delegate to Codex, OpenCode, agy, Kimi, and Claude workers from Claude Code, and load Construct, a user-invoked engineering skill pack for any repo.",
+  "description": "Delegate to Codex, OpenCode, agy, and Kimi workers from Claude Code, and load Construct, a user-invoked engineering skill pack for any repo.",
   "plugins": [
     {
       "name": "agent-smith",

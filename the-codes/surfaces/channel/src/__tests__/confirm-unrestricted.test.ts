@@ -429,3 +429,31 @@ test('slimAck omits sandbox on restricted agy even when description says auto-de
   } as never);
   assert.equal('sandbox' in ack, false);
 });
+
+test('Claude gate refuses before confirmUnrestricted prompts on spawn_job, variants, and follow_up', async () => {
+  const h = harness({ caps: FORM, action: 'accept' });
+  const single = await callTool(h.ctx, 'spawn_job', {
+    mode: 'review', provider: 'opencode', model: 'opencode/claude-sonnet-5-5', prompt: 'x', unrestricted: true,
+  });
+  assert.equal(single.isError, true);
+  assert.match(text(single), /is not available/);
+
+  const variants = await callTool(h.ctx, 'spawn_job', {
+    mode: 'review', prompt: 'x', unrestricted: true,
+    variants: [
+      { name: 'ok', provider: 'codex', model: 'gpt-5' },
+      { name: 'blocked', provider: 'opencode', model: 'amazon-bedrock/anthropic.claude-sonnet-4-5-20250929-v1:0' },
+    ],
+  });
+  assert.equal(variants.isError, true);
+  assert.match(text(variants), /is not available/);
+
+  const follow = await callTool(h.ctx, 'follow_up', {
+    worker: 'Ada', prompt: 'more', model: 'claude-opus-5-5', unrestricted: true,
+  });
+  assert.equal(follow.isError, true);
+  assert.match(text(follow), /is not available/);
+
+  assert.equal(h.asked.length, 0, 'must not prompt the user for a refused Claude launch');
+  assert.equal(h.spawned.length, 0, 'must not spawn anything');
+});

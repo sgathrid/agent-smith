@@ -1,7 +1,7 @@
 {
   "name": "agent-smith",
-  "version": "0.5.14",
-  "description": "Delegate to Codex, OpenCode, agy, Kimi, and Claude workers from Claude Code, with live progress, resumable conversations, and executable checks.",
+  "version": "0.5.15",
+  "description": "Delegate to Codex, OpenCode, agy, and Kimi workers from Claude Code, with live progress, resumable conversations, and executable checks.",
   "author": {
     "name": "Agent Smith"
   },

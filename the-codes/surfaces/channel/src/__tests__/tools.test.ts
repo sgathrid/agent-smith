@@ -1046,3 +1046,81 @@ test('Claude is hidden and refused unless the user opts in', async () => {
   assert.match(text(pipeline), /stage 'impl': model "claude-opus-5-5" on agy is not available/);
   assert.match(text(await callTool(ctxWith([agy]), 'spawn_job', { mode: 'review', provider: 'claude', prompt: 'x' })), /provider must be one of/);
 });
+
+test('Claude-targeting aliases and roleDefaults are hidden, explicit aliases refused, and blocked roleDefaults ignored', async () => {
+  const repo = mkdtempSync(path.join(tmpdir(), 'agent-smith-gate-alias-'));
+  mkdirSync(path.join(repo, '.agent-smith'), { recursive: true });
+  writeFileSync(path.join(repo, '.agent-smith', 'models.json'), JSON.stringify({
+    aliases: {
+      deep: { provider: 'claude', model: 'opus' },
+      occlaude: { provider: 'opencode', model: 'amazon-bedrock/anthropic.claude-sonnet-4-5-20250929-v1:0' },
+      fast: { provider: 'codex', model: 'gpt-5-mini' },
+    },
+    roleDefaults: { review: 'deep', implement: 'fast' },
+  }));
+  const seen: Array<Record<string, unknown>> = [];
+  const service = withWorkerLookup({
+    repo,
+    spawnJob: async (req: Record<string, unknown>) => { seen.push(req); return { jobId: `j-${seen.length}`, provider: req.provider }; },
+  }) as never;
+  const ctx: HandlerContext = { service, catalogs: async () => [cat('codex')] };
+  const caps = body(await callTool(ctx, 'list_capabilities', { response_format: 'detailed' }));
+  assert.deepEqual(caps.aliases.aliases.map((a: any) => a.name), ['fast']);
+  assert.deepEqual(caps.aliases.roleDefaults, { implement: 'fast' });
+
+  // Explicit Claude alias is refused.
+  const explicitClaude = await callTool(ctx, 'spawn_job', { mode: 'review', model: 'deep', prompt: 'x' });
+  assert.equal(explicitClaude.isError, true);
+  assert.match(text(explicitClaude), /provider claude is not available.*Choose another provider\./);
+  const explicitBedrock = await callTool(ctx, 'spawn_job', { mode: 'review', model: 'occlaude', prompt: 'x' });
+  assert.equal(explicitBedrock.isError, true);
+  assert.match(text(explicitBedrock), /is not available.*Choose a non-Claude model\./);
+
+  // Blocked roleDefault for review is ignored and falls back to the sole allowed provider (codex).
+  const fallback = await callTool(ctx, 'spawn_job', { mode: 'review', prompt: 'x' });
+  assert.equal(fallback.isError, undefined, text(fallback));
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0]!.provider, 'codex');
+
+  // Direct defaultMixedPipeline also ignores blocked Claude roleDefaults.
+  const { loadModelConfig } = await import('../../../../providers/aliases.ts');
+  const pipe = await defaultMixedPipeline({ name: 'p', task: 't', modelConfig: loadModelConfig({ repo }) }, async () => [cat('codex')]);
+  assert.deepEqual(pipe.stages.map(s => s.provider), ['codex', 'codex', 'codex']);
+});
+
+test('spawn_job({ from }) can switch away from an earlier claude worker, and refuses without override', async () => {
+  const repo = mkdtempSync(path.join(tmpdir(), 'agent-smith-gate-from-'));
+  const oldJobDir = path.join(repo, '.agent-smith', 'jobs', 'old-claude-job');
+  mkdirSync(oldJobDir, { recursive: true });
+  writeFileSync(path.join(oldJobDir, 'request.json'), JSON.stringify({
+    mode: 'review',
+    prompt: 'check this',
+    provider: 'claude',
+    model: 'opus',
+    effort: 'high',
+    unrestricted: true,
+  }));
+  const seen: Array<Record<string, unknown>> = [];
+  const service = withWorkerLookup({
+    repo,
+    resolveWorkerHead: async () => ({ jobId: 'old-claude-job', workerId: 'old-claude-job', name: 'old-claude', provider: 'claude', status: 'succeeded', mode: 'review', cwd: repo }),
+    earlierTurns: async () => [],
+    spawnJob: async (req: Record<string, unknown>) => { seen.push(req); return { jobId: 'new-job', provider: req.provider }; },
+  }) as never;
+  const ctx: HandlerContext = { service, catalogs: async () => [cat('codex')] };
+
+  // Overriding provider to codex succeeds and drops claude's model/effort/unrestricted.
+  const switched = await callTool(ctx, 'spawn_job', { from: 'old-claude', provider: 'codex' });
+  assert.equal(switched.isError, undefined, text(switched));
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0]!.provider, 'codex');
+  assert.equal(seen[0]!.model, undefined);
+  assert.equal(seen[0]!.effort, undefined);
+  assert.equal(seen[0]!.unrestricted, undefined);
+
+  // Reusing without provider override is still refused.
+  const kept = await callTool(ctx, 'spawn_job', { from: 'old-claude' });
+  assert.equal(kept.isError, true);
+  assert.match(text(kept), /provider must be one of/);
+  assert.equal(seen.length, 1);
+});

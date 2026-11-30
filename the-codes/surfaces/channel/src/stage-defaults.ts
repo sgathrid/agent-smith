@@ -3,9 +3,8 @@ import { STAGE_PROMPTS } from '../../../forge/modes.ts';
 import { getCatalogs } from '../../../providers/catalog.ts';
 import { resolveRequest, type ModelConfig } from '../../../providers/aliases.ts';
 import type { ModelCatalog } from '../../../providers/types.ts';
-import { visibleCatalog } from '../../../providers/claude-gate.ts';
+import { allowedProviders, claudeAllowed, isClaudeTarget, visibleCatalog } from '../../../providers/claude-gate.ts';
 import type { Effort, PipelineSpec, Stage } from '../../../pipeline/types.ts';
-import { PROVIDERS } from './tool-defs.ts';
 
 export type CatalogSource = () => Promise<ModelCatalog[]>;
 export interface CatalogDiscovery {
@@ -37,7 +36,7 @@ export function defaultProvider(installed: readonly string[], onMany?: (list: st
     if (discoveryError !== undefined) {
       throw new Error(`Provider discovery failed (${discoveryError}).`);
     }
-    throw new Error(`No coding agent installed: install one of ${PROVIDERS.join(', ')}.`);
+    throw new Error(`No coding agent installed: install one of ${allowedProviders().join(', ')}.`);
   }
   if (installed.length > 1) { const list = installed.join(', '); throw new Error(onMany ? onMany(list) : `provider is required: installed are ${list}.`); }
   return installed[0]!;
@@ -61,7 +60,7 @@ export async function defaultMixedPipeline(input: MixedSpecInput, catalogs?: Cat
   const effectiveError = discoveryError ?? (usable.length === 0 ? catalogFailureText(cats) : undefined);
   const stage = (name: string, extra: Partial<Stage>): Stage => {
     const rd = input.modelConfig ? resolveRequest({ mode: name }, input.modelConfig) : undefined;
-    if (rd?.source === 'roleDefault' && rd.provider) {
+    if (rd?.source === 'roleDefault' && rd.provider && (claudeAllowed() || !isClaudeTarget(rd.provider, rd.model))) {
       return { name, provider: rd.provider, model: input.models?.[name] ?? rd.model, effort: input.efforts?.[name] ?? rd.effort as Effort | undefined, role: name, routingPinned: true, ...extra } as Stage;
     }
     const provider = defaultProvider(installed, list => `pass stages with a provider each: installed are ${list}.`, effectiveError); const cat = usable.find(c => c.provider === provider);
