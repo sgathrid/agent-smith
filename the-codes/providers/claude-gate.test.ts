@@ -37,6 +37,7 @@ test('assertClaudeAllowed refuses Claude, named or as the harness default, unles
   assert.throws(() => assertClaudeAllowed('agy', 'claude-opus-5-5-high', none, {}), /^Error: model "claude-opus-5-5-high" on agy is not available: Claude models run natively here\.$/);
   assert.throws(() => assertClaudeAllowed('opencode', 'amazon-bedrock/anthropic.claude-sonnet-4-5-20250929-v1:0', none, {}), /not available/);
   assert.throws(() => assertClaudeAllowed('kimi', undefined, () => ({ model: 'claude-sonnet-5-5' }), {}), /model "claude-sonnet-5-5" on kimi is not available/);
+  assert.throws(() => assertClaudeAllowed('agy', '', () => ({ model: 'claude-opus-5-5' }), {}), /model "claude-opus-5-5" on agy/);
   assert.doesNotThrow(() => assertClaudeAllowed('agy', 'gemini-4-neon-high', none, {}));
   assert.doesNotThrow(() => assertClaudeAllowed('agy', undefined, none, {}));
   assert.doesNotThrow(() => assertClaudeAllowed('claude', 'opus', none, allow));
@@ -48,8 +49,10 @@ test('visibleAliases drops aliases that point at Claude and the role defaults th
     aliases: [{ name: 'deep', provider: 'claude', model: 'opus' }, { name: 'oc', provider: 'opencode', model: 'anthropic/x' }, { name: 'fast', provider: 'codex' }],
     roleDefaults: { review: 'deep', implement: 'fast' },
   };
-  assert.deepEqual(visibleAliases(described, {}), { aliases: [{ name: 'fast', provider: 'codex' }], roleDefaults: { implement: 'fast' } });
-  assert.equal(visibleAliases(described, allow), described);
+  const none = () => ({});
+  assert.deepEqual(visibleAliases(described, none, {}), { aliases: [{ name: 'fast', provider: 'codex' }], roleDefaults: { implement: 'fast' } });
+  assert.deepEqual(visibleAliases(described, () => ({ model: 'claude-sonnet-5-5' }), {}), { aliases: [], roleDefaults: {} }, 'an alias with no model uses the harness default');
+  assert.equal(visibleAliases(described, none, allow), described);
 });
 
 test('visibleCatalog drops provider claude, Claude models and a Claude default, while keeping a non-Claude default', () => {
@@ -131,7 +134,14 @@ test('follow_up and steer refuse Claude model overrides, Claude harness defaults
   agyFake.turns[1]!.finish({ exitCode: 0 });
   await reported.done;
   await assert.rejects(agySvc.followUp({ worker: 'w-reported', prompt: 'next' }), /model "claude-opus-5-5-high" on agy is not available/);
+  // A readable non-Claude default does not clear it: the resumed conversation keeps the reported model.
+  harnessModel = 'gemini-4-neon';
+  await assert.rejects(agySvc.followUp({ worker: 'w-reported', prompt: 'next' }), /model "claude-opus-5-5-high" on agy is not available/);
+  await assert.rejects(agySvc.steer({ worker: 'w-reported', prompt: 'redirect' }), /model "claude-opus-5-5-high" on agy is not available/);
   assert.equal(agyFake.turns.length, 2, 'no follow-up turn started');
+  // Naming another model moves the worker off Claude.
+  await agySvc.followUp({ worker: 'w-reported', prompt: 'next', model: 'gemini-4-neon' });
+  assert.equal(agyFake.turns.length, 3);
 
   // Existing claude worker (created while opt-in was enabled) is refused once opt-in is off.
   const claudeFake = controlledProvider('claude');

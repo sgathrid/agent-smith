@@ -1355,13 +1355,13 @@ export class ForgeService {
       }
     }
     const provider = this.providerSafe(head.provider);
-    const { modelExpected: ackModel, effort: effectiveEffort } = continuationModelAndEffort(
+    const { modelRequested, modelExpected: ackModel, effort: effectiveEffort } = continuationModelAndEffort(
       head,
       [...undeliveredEntries(this.repo, headId), entry],
       undefined,
       this.harnessDefaults(head.provider).model,
     );
-    this.assertContinuationAllowed(head, ackModel);
+    this.assertContinuationAllowed(head, modelRequested, ackModel);
     if (provider !== null) {
       const checked = await validateModelAndEffort(
         provider,
@@ -1429,9 +1429,10 @@ export class ForgeService {
     };
   }
 
-  /** A continued worker keeps a model its harness reported earlier, so that id is checked when no other is known. */
-  private assertContinuationAllowed(head: ForgeManifest, expected: string | undefined): void {
-    assertClaudeAllowed(head.provider, expected ?? (head.modelSource === 'reported' ? head.model : undefined), this.harnessDefaults);
+  /** Checks the model the next turn is expected to use and, when none is requested, the one the harness reported: a resumed conversation keeps it. */
+  private assertContinuationAllowed(head: ForgeManifest, requested: string | undefined, expected: string | undefined): void {
+    assertClaudeAllowed(head.provider, expected, this.harnessDefaults);
+    if (requested === undefined && head.modelSource === 'reported') assertClaudeAllowed(head.provider, head.model, this.harnessDefaults);
   }
 
   private async coldStart(
@@ -1444,13 +1445,13 @@ export class ForgeService {
     const { ack: envAck, runEnv } = this.resolveFollowUpEnv(workerId, head.jobId, env, false, warnings);
     const provider = this.providerSafe(head.provider);
     const pendingEntries = undeliveredEntries(this.repo, head.jobId);
-    const { modelExpected: effectiveModel, effort: effectiveEffort } = continuationModelAndEffort(
+    const { modelRequested, modelExpected: effectiveModel, effort: effectiveEffort } = continuationModelAndEffort(
       head,
       [...pendingEntries, entry],
       undefined,
       this.harnessDefaults(head.provider).model,
     );
-    this.assertContinuationAllowed(head, effectiveModel);
+    this.assertContinuationAllowed(head, modelRequested, effectiveModel);
     if (checkCatalog && (effectiveModel !== undefined || (effectiveEffort !== undefined && provider?.supportsEffort !== false))) {
       warnings.push(...checkAgainstCatalog(head.provider, effectiveModel, effectiveEffort, catalog));
     }

@@ -1125,6 +1125,15 @@ test('spawn_job({ from }) an earlier claude worker: another provider works, alon
   assert.match(text(kept), /^provider claude is not available/);
   assert.equal(seen.length, 1);
 
+  // Naming the provider a worker already ran on keeps its saved model, even when the saved request named none.
+  writeFileSync(path.join(oldJobDir, 'request.json'), JSON.stringify({ mode: 'review', prompt: 'check this', model: 'gpt-5', effort: 'high' }));
+  const sameCtx: HandlerContext = { ...ctx, service: withWorkerLookup({ repo, resolveWorkerHead: async () => ({ jobId: 'old-claude-job', workerId: 'old-claude-job', name: 'old-codex', provider: 'codex', status: 'succeeded', mode: 'review', cwd: repo }), earlierTurns: async () => [], spawnJob: async (req: Record<string, unknown>) => { seen.push(req); return { jobId: 'same', provider: req.provider }; } }) as never };
+  const same = await callTool(sameCtx, 'spawn_job', { from: 'old-codex', provider: 'codex' });
+  assert.equal(same.isError, undefined, text(same));
+  assert.deepEqual([seen[1]!.model, seen[1]!.effort], ['gpt-5', 'high']);
+  seen.length = 1;
+  writeFileSync(path.join(oldJobDir, 'request.json'), JSON.stringify({ mode: 'review', prompt: 'check this', provider: 'claude', model: 'opus', effort: 'high', unrestricted: true }));
+
   const fanned = await callTool(ctx, 'spawn_job', { from: 'old-claude', variants: [{ name: 'a', provider: 'codex' }, { name: 'b', provider: 'codex', model: 'gpt-5' }] });
   assert.equal(fanned.isError, undefined, text(fanned));
   assert.deepEqual(seen.slice(1).map(r => [r.provider, r.model]), [['codex', undefined], ['codex', 'gpt-5']]);

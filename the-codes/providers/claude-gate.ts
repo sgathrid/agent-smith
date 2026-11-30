@@ -35,7 +35,7 @@ export function isClaudeTarget(provider: string, model: string | null | undefine
 
 type DefaultsOf = (provider: string) => { model?: string };
 
-/** Throws when the pair would run Claude and the user has not allowed it. An omitted model means the harness default. */
+/** Throws when the pair would run Claude and the user has not allowed it. An omitted or empty model means the harness default. */
 export function assertClaudeAllowed(
   provider: string,
   model: string | null | undefined,
@@ -43,7 +43,7 @@ export function assertClaudeAllowed(
   env: NodeJS.ProcessEnv = process.env,
 ): void {
   if (claudeAllowed(env)) return;
-  const effective = model ?? defaultsOf(provider).model;
+  const effective = model || defaultsOf(provider).model;
   if (!isClaudeTarget(provider, effective)) return;
   const what = provider === 'claude' ? 'provider claude' : `model "${effective}" on ${provider}`;
   throw new Error(`${what} is not available: Claude models run natively here.`);
@@ -69,10 +69,11 @@ export function visibleCatalog(catalog: ModelCatalog, env: NodeJS.ProcessEnv = p
 /** Aliases and role defaults without the ones that point at Claude. */
 export function visibleAliases<A extends { name: string; provider: string; model?: string }, R extends Record<string, string | undefined>>(
   described: { aliases: A[]; roleDefaults: R },
+  defaultsOf: DefaultsOf = getHarnessDefaults,
   env: NodeJS.ProcessEnv = process.env,
 ): { aliases: A[]; roleDefaults: Partial<R> } {
   if (claudeAllowed(env)) return described;
-  const aliases = described.aliases.filter((a) => !isClaudeTarget(a.provider, a.model));
+  const aliases = described.aliases.filter((a) => !isClaudeTarget(a.provider, a.model || defaultsOf(a.provider).model));
   const shown = new Set(aliases.map((a) => a.name));
   const roleDefaults = Object.fromEntries(Object.entries(described.roleDefaults).filter(([, name]) => name !== undefined && shown.has(name))) as Partial<R>;
   return { aliases, roleDefaults };

@@ -26074,7 +26074,7 @@ async function inheritFrom(ctx, args) {
         model: text(saved, 'model'),
         effort: allowed(saved, 'effort', EFFORTS$1),
         mode: allowed(saved, 'mode', MODES$1),
-    }, cfg).provider;
+    }, cfg).provider ?? detail.provider ?? undefined;
     const { from: _from, ...rest } = args;
     return overlay(saved, rest, baseProvider);
 }

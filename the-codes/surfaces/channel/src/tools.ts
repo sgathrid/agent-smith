@@ -238,7 +238,7 @@ async function inheritFrom(ctx: HandlerContext, args: Args): Promise<{ args: Arg
     model: text(saved, 'model'),
     effort: allowed(saved, 'effort', EFFORTS),
     mode: allowed(saved, 'mode', MODES),
-  }, cfg).provider;
+  }, cfg).provider ?? detail.provider ?? undefined;
   const { from: _from, ...rest } = args;
   return overlay(saved, rest, baseProvider);
 }
