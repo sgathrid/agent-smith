@@ -70,7 +70,7 @@ function checkLines(checks: readonly BriefCheck[], mode?: string): string[] {
   const gatingHeader =
     mode === 'review' || mode === 'moderate' || mode === 'verify'
       ? 'These run after you finish; report their result if you run them:'
-      : "You're done when these checks pass. They run after you finish, so run them yourself first if you can:";
+      : 'These checks run automatically after you finish and decide acceptance:';
   return [
     ...(gating.length === 0 ? [] : [gatingHeader, ...gating.map(checkLine)]),
     ...(advisory.length === 0
