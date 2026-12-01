@@ -43,7 +43,8 @@ export function isTestFile(file) {
     || /_test\.go$/.test(base)
     || /^test_.*\.py$/.test(base)
     || /_test\.py$/.test(base)
-    || base === 'tests.rs';
+    || base === 'tests.rs'
+    || /_tests?\.rs$/.test(base);
 }
 
 const STOP_TOKENS = new Set(['is', 'to', 'on', 'in', 'of', 'by', 'at', 'or', 'as', 'no', 'do', 'go']);
@@ -528,6 +529,7 @@ export function buildGraph(root, files, opts = {}) {
   const graph = new Map();
   for (const f of files) {
     const src = opts.readOverride ? opts.readOverride(f) : readFileSync(join(root, f), 'utf8');
+    if (opts.sources && src != null) opts.sources.set(f, src);
     graph.set(f, src == null ? new Set() : extractImports(f, src, ctx, opts));
   }
   return graph;
@@ -537,13 +539,314 @@ function buildDualGraphs(root, files) {
   const ctx = makeCtx(files, root);
   const valueGraph = new Map();
   const fullGraph = new Map();
+  const sources = new Map();
   const unresolved = [];
   for (const f of files) {
     const src = readFileSync(join(root, f), 'utf8');
+    if (!isTestFile(f) && !f.endsWith('.d.ts')) sources.set(f, src);
     valueGraph.set(f, extractImports(f, src, ctx, { includeTypeOnly: false }));
     fullGraph.set(f, extractImports(f, src, ctx, { includeTypeOnly: true, unresolved: isTestFile(f) ? null : unresolved }));
   }
-  return { valueGraph, fullGraph, unresolved };
+  return { valueGraph, fullGraph, sources, unresolved };
+}
+
+const STD_ENV = new Set([
+  'PATH', 'HOME', 'PWD', 'USER', 'USERNAME', 'LOGNAME', 'TERM', 'CI', 'NODE_ENV',
+  'TMPDIR', 'TEMP', 'TMP', 'SHELL', 'LANG', 'LC_ALL', 'EDITOR', 'VISUAL',
+  'COLORTERM', 'NO_COLOR', 'FORCE_COLOR', 'DEBUG', 'PORT', 'HOST', 'TZ',
+  'COMSPEC', 'PATHEXT', 'APPDATA', 'LOCALAPPDATA', 'USERPROFILE', 'PROGRAMDATA',
+  'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_CACHE_HOME', 'XDG_RUNTIME_DIR',
+  'CARGO_MANIFEST_DIR', 'OUT_DIR', 'RUST_LOG', 'RUST_BACKTRACE', 'PYTHONPATH',
+  'VIRTUAL_ENV', 'GOPATH', 'GOROOT', 'GITHUB_ACTIONS', 'GITHUB_SHA', 'GITHUB_REF',
+]);
+
+const GENERIC_DATA_FILES = new Set([
+  'package.json', 'package-lock.json', 'tsconfig.json', 'jsconfig.json',
+  'manifest.json', 'settings.json', 'config.json', 'schema.json',
+  'Cargo.lock', 'composer.json', 'biome.json', 'deno.json', 'turbo.json', 'nx.json', 'vercel.json',
+]);
+
+const BOUNDARY_MAX_FILES = 12;
+const BOUNDARY_MAX_MODULES = 5;
+
+function normalizeContractTarget(file, raw) {
+  const cleaned = raw.trim().replace(/^['"]|['"]$/g, '').split(':')[0].trim();
+  if (!cleaned) return null;
+  const p = toPosix(cleaned);
+  if (p.startsWith('./') || p.startsWith('../')) {
+    const dir = posix.dirname(file);
+    return posix.normalize(dir === '.' ? p : `${dir}/${p}`);
+  }
+  return posix.normalize(p.replace(/^\/+/, ''));
+}
+
+export function extractContracts(file, src) {
+  const lines = src.split('\n');
+  const thenChanges = [];
+  const seams = new Set();
+  let openIf = null;
+  let pendingThen = null;
+
+  const commitThen = (rawBody, endLine) => {
+    const startLine = openIf ? openIf.startLine : 1;
+    const finalEnd = openIf ? endLine : Infinity;
+    for (const part of rawBody.split(',')) {
+      const target = normalizeContractTarget(file, part);
+      if (target && target !== file) thenChanges.push({ target, startLine, endLine: finalEnd });
+    }
+    openIf = null;
+  };
+
+  for (let idx = 0; idx < lines.length; idx++) {
+    const lineNum = idx + 1;
+    const cm = lines[idx].match(/^\s*(?:\/\/|#|\/\*|\*)\s*(.*)$/);
+    if (!cm) { pendingThen = null; continue; }
+    const body = cm[1].replace(/\*\/\s*$/, '').trim();
+
+    if (pendingThen !== null) {
+      const close = body.indexOf(')');
+      if (close >= 0) {
+        commitThen(`${pendingThen},${body.slice(0, close)}`, lineNum);
+        pendingThen = null;
+      } else {
+        pendingThen += `,${body}`;
+      }
+      continue;
+    }
+
+    if (/\bLINT\.IfChange\b/.test(body)) {
+      openIf = { startLine: lineNum };
+    }
+    const thenMatch = body.match(/\bLINT\.ThenChange\s*\((.*)$/);
+    if (thenMatch) {
+      const rest = thenMatch[1];
+      const close = rest.indexOf(')');
+      if (close >= 0) {
+        commitThen(rest.slice(0, close), lineNum);
+      } else {
+        pendingThen = rest;
+      }
+    }
+    for (const sm of body.matchAll(/(?:^|\s)@seam\s+([A-Za-z0-9._:/-]+)/g)) {
+      seams.add(sm[1]);
+    }
+  }
+  return { thenChanges, seams: [...seams] };
+}
+
+function buildContractIndex(sources) {
+  const thenChanges = new Map();
+  const reverseThen = new Map();
+  const seamsById = new Map();
+  const seamsByFile = new Map();
+
+  for (const [file, src] of sources) {
+    const { thenChanges: tcs, seams } = extractContracts(file, src);
+    if (tcs.length) {
+      thenChanges.set(file, tcs);
+      for (const tc of tcs) {
+        if (!reverseThen.has(tc.target)) reverseThen.set(tc.target, new Set());
+        reverseThen.get(tc.target).add(file);
+      }
+    }
+    if (seams.length) {
+      seamsByFile.set(file, new Set(seams));
+      for (const id of seams) {
+        if (!seamsById.has(id)) seamsById.set(id, new Set());
+        seamsById.get(id).add(file);
+      }
+    }
+  }
+
+  const peersOf = (file) => {
+    const seen = new Set();
+    const out = [];
+    const add = (peer, via) => {
+      if (peer === file) return;
+      const k = `${peer}\0${via}`;
+      if (seen.has(k)) return;
+      seen.add(k);
+      out.push({ file: peer, via });
+    };
+    for (const tc of thenChanges.get(file) || []) add(tc.target, 'LINT.ThenChange');
+    for (const rev of reverseThen.get(file) || []) add(rev, 'LINT.ThenChange');
+    for (const id of seamsByFile.get(file) || []) {
+      for (const peer of seamsById.get(id) || []) add(peer, `@seam ${id}`);
+    }
+    return out.sort((a, b) => a.file.localeCompare(b.file) || a.via.localeCompare(b.via));
+  };
+
+  return { thenChanges, seamsById, seamsByFile, peersOf };
+}
+
+export function extractBoundaryTokens(file, src) {
+  const ext = extname(file);
+  const clean = ext === '.py'
+    ? src.replace(/#[^\n]*/g, ' ')
+    : src.replace(/(["'`])(?:\\.|(?!\1)[^\\])*\1|\/\/[^\n]*|\/\*[\s\S]*?\*\//g, (m, q) => (q ? m : ' '));
+  const tokens = new Set();
+
+  const envRe = /(?:(?:process|import\.meta|Bun)\.env(?:\.([A-Z][A-Z0-9_]{2,})|\[['"]([A-Z][A-Z0-9_]{2,})['"]\])|(?:Deno\.env\.get|os\.environ(?:\.get)?|os\.getenv|os\.Getenv|os\.LookupEnv|std::env::var(?:_os)?|env::var(?:_os)?|option_env!|env!)\s*(?:\(|\[)\s*['"]([A-Z][A-Z0-9_]{2,})['"])/g;
+  for (const m of clean.matchAll(envRe)) {
+    const v = m[1] || m[2] || m[3];
+    if (v && !STD_ENV.has(v)) tokens.add(`env:${v}`);
+  }
+
+  const litRe = /(['"`])([^\n\r'"`]{1,200})\1/g;
+  const tailRe = /(?:^|[\\/}])([a-zA-Z0-9._-]*[a-zA-Z0-9_-]+\.(?:json|jsonl|ndjson|sock|pid|lock|db|sqlite|sqlite3))$/;
+  for (const m of clean.matchAll(litRe)) {
+    const raw = m[2];
+    if (raw.includes('://') || raw.startsWith('./') || raw.startsWith('../') || /\s/.test(raw)) continue;
+    const tm = raw.match(tailRe);
+    if (!tm) continue;
+    const base = tm[1];
+    if (!base || GENERIC_DATA_FILES.has(base)) continue;
+    tokens.add(`file:${base}`);
+  }
+
+  return tokens;
+}
+
+function buildBoundaryIndex(root, sources, modCache) {
+  const fileTokens = new Map();
+  const tokenFiles = new Map();
+  const tokenModules = new Map();
+
+  for (const [file, src] of sources) {
+    const toks = extractBoundaryTokens(file, src);
+    if (!toks.size) continue;
+    fileTokens.set(file, toks);
+    const mod = moduleOf(file, root, modCache);
+    for (const tok of toks) {
+      if (!tokenFiles.has(tok)) tokenFiles.set(tok, new Set());
+      tokenFiles.get(tok).add(file);
+      if (!tokenModules.has(tok)) tokenModules.set(tok, new Set());
+      tokenModules.get(tok).add(mod);
+    }
+  }
+  return { fileTokens, tokenFiles, tokenModules };
+}
+
+function makeReachability(graph) {
+  const cache = new Map();
+  const reaches = (start) => {
+    if (cache.has(start)) return cache.get(start);
+    const seen = new Set([start]);
+    const q = [start];
+    for (let i = 0; i < q.length; i++) {
+      for (const v of graph.get(q[i]) || []) {
+        if (!seen.has(v)) { seen.add(v); q.push(v); }
+      }
+    }
+    cache.set(start, seen);
+    return seen;
+  };
+  return { connected: (a, b) => reaches(a).has(b) || reaches(b).has(a) };
+}
+
+export function mineCoChange(root, prodFileSet, ref = 'HEAD', maxCommits = 300, maxFiles = 15, initialAlias = null) {
+  const fileCommits = new Map();
+  const peersByFile = new Map();
+  if (!ref || !prodFileSet.size) return { fileCommits, peersByFile };
+  let rawLog;
+  try {
+    rawLog = execFileSync('git', [
+      '-c', 'core.quotepath=false', 'log', ref, '--no-merges', '-M', '--name-status', '--format=@@@%H', '-n', String(maxCommits),
+    ], { cwd: root, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, stdio: ['pipe', 'pipe', 'pipe'] });
+  } catch {
+    return { fileCommits, peersByFile };
+  }
+
+  const alias = new Map(initialAlias || []);
+  const canon = (p) => {
+    let cur = toPosix(p);
+    let hops = 0;
+    while (alias.has(cur) && hops++ < 25) cur = alias.get(cur);
+    return cur;
+  };
+
+  const commits = [];
+  let cur = null;
+  for (const line of rawLog.split('\n')) {
+    if (line.startsWith('@@@')) {
+      if (cur && cur.size >= 1 && cur.size <= maxFiles) commits.push([...cur]);
+      cur = new Set();
+      continue;
+    }
+    if (!cur || !line) continue;
+    const parts = line.split('\t');
+    const code = parts[0];
+    if (code.startsWith('R') && parts.length >= 3) {
+      const next = canon(parts[2]);
+      alias.set(toPosix(parts[1]), next);
+      if (prodFileSet.has(next)) cur.add(next);
+    } else if (parts[1]) {
+      const p = canon(parts[1]);
+      if (prodFileSet.has(p)) cur.add(p);
+    }
+  }
+  if (cur && cur.size >= 1 && cur.size <= maxFiles) commits.push([...cur]);
+
+  for (const fs of commits) {
+    for (const f of fs) fileCommits.set(f, (fileCommits.get(f) || 0) + 1);
+    if (fs.length < 2) continue;
+    for (let i = 0; i < fs.length; i++) {
+      const a = fs[i];
+      if (!peersByFile.has(a)) peersByFile.set(a, new Map());
+      const ma = peersByFile.get(a);
+      for (let j = i + 1; j < fs.length; j++) {
+        const b = fs[j];
+        ma.set(b, (ma.get(b) || 0) + 1);
+        if (!peersByFile.has(b)) peersByFile.set(b, new Map());
+        peersByFile.get(b).set(a, (peersByFile.get(b).get(a) || 0) + 1);
+      }
+    }
+  }
+  return { fileCommits, peersByFile };
+}
+
+function readDiffHunks(root, baseRef, endRef, changedFiles, prodSources) {
+  const hunks = new Map();
+  const ensure = (f) => {
+    if (!hunks.has(f)) hunks.set(f, { ranges: [], lines: [] });
+    return hunks.get(f);
+  };
+  if (changedFiles.length) {
+    const args = ['-c', 'core.quotepath=false', 'diff', '-U0', '--no-ext-diff', baseRef];
+    if (endRef) args.push(endRef);
+    args.push('--', ...changedFiles);
+    try {
+      const out = execFileSync('git', args, { cwd: root, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, stdio: ['pipe', 'pipe', 'pipe'] });
+      let curFile = null;
+      let oldFile = null;
+      for (const line of out.split('\n')) {
+        if (line.startsWith('diff --git ')) { curFile = null; oldFile = null; continue; }
+        if (line.startsWith('--- a/')) { oldFile = toPosix(line.slice(6)); continue; }
+        if (line.startsWith('+++ b/')) { curFile = toPosix(line.slice(6)); continue; }
+        if (line.startsWith('+++ /dev/null')) { curFile = oldFile; continue; }
+        if (!curFile) continue;
+        if (line.startsWith('@@ ')) {
+          const hm = line.match(/\+(\d+)(?:,(\d+))?/);
+          if (hm) {
+            const start = Number(hm[1]);
+            const count = hm[2] === undefined ? 1 : Number(hm[2]);
+            ensure(curFile).ranges.push(count === 0 ? { start, end: start + 1 } : { start, end: start + count - 1 });
+          }
+          continue;
+        }
+        if ((line.startsWith('+') && !line.startsWith('+++')) || (line.startsWith('-') && !line.startsWith('---'))) {
+          ensure(curFile).lines.push(line.slice(1));
+        }
+      }
+    } catch {}
+  }
+  for (const f of changedFiles) {
+    if (!hunks.has(f) && prodSources.has(f)) {
+      const src = prodSources.get(f);
+      hunks.set(f, { ranges: [{ start: 1, end: Infinity }], lines: src.split('\n') });
+    }
+  }
+  return hunks;
 }
 
 function tarjanScc(graph) {
@@ -811,6 +1114,7 @@ export function runDiff(cwd, baseArg, fanInThreshold = 5) {
   const root = git(cwd, ['rev-parse', '--show-toplevel']).trim();
   let baseRef = baseArg;
   let baseLabel = baseArg || '';
+  let diffEndRef = null;
   const changed = new Set();
   const renameMap = new Map();
 
@@ -839,23 +1143,29 @@ export function runDiff(cwd, baseArg, fanInThreshold = 5) {
       }
       if (mb && mb !== headSha) {
         baseRef = mb;
+        diffEndRef = 'HEAD';
         baseLabel = `${defBranch} (merge-base)`;
         parseNameStatus(git(root, ['diff', '-M', '--name-status', baseRef, 'HEAD']), changed, renameMap);
       } else {
         try {
           git(root, ['rev-parse', '--verify', 'HEAD~1^{commit}']);
           baseRef = 'HEAD~1';
+          diffEndRef = 'HEAD';
           baseLabel = 'HEAD~1';
           parseNameStatus(git(root, ['diff', '-M', '--name-status', 'HEAD~1', 'HEAD']), changed, renameMap);
         } catch {
-          return { base: null, baseLabel: 'initial commit', changedCount: 0, newCycles: [], resolvedCycles: [], newCrossModuleEdges: [], hubs: [], unresolved: [] };
+          return {
+            base: null, baseLabel: 'initial commit', changedCount: 0,
+            newCycles: [], resolvedCycles: [], newCrossModuleEdges: [], hubs: [],
+            untouchedContracts: [], untouchedCoChanged: [], untouchedBoundaries: [], unresolved: [],
+          };
         }
       }
     }
   }
 
   const currFiles = scanFiles(root);
-  const { valueGraph: currGraph, fullGraph: currFullGraph, unresolved } = buildDualGraphs(root, currFiles);
+  const { valueGraph: currGraph, fullGraph: currFullGraph, sources: prodSources, unresolved } = buildDualGraphs(root, currFiles);
 
   const baseTree = git(root, ['ls-tree', '-r', '--name-only', baseRef]).split('\n').filter(Boolean).map(toPosix);
   const baseFiles = baseTree.filter((f) => SRC_EXTS.has(extname(f)) && !f.split('/').some((p) => IGNORE.has(p) || (p.startsWith('.') && p !== '.claude-plugin')));
@@ -877,11 +1187,94 @@ export function runDiff(cwd, baseArg, fanInThreshold = 5) {
   }
 
   const changedSrc = [...changed].filter((f) => SRC_EXTS.has(extname(f)));
+  const prodFileSet = new Set(prodSources.keys());
+  const modCache = new Map();
+  const reach = makeReachability(currFullGraph);
+  const contracts = buildContractIndex(prodSources);
+  const boundaries = buildBoundaryIndex(root, prodSources, modCache);
+  const coChange = mineCoChange(root, prodFileSet, baseRef, 300, 15, renameMap);
+  const hunks = readDiffHunks(root, baseRef, diffEndRef, changedSrc, prodSources);
+
+  const untouchedContracts = [];
+  const seenContract = new Set();
+  const addUntouchedContract = (file, target, via) => {
+    const k = `${file}\0${target}\0${via}`;
+    if (seenContract.has(k)) return;
+    seenContract.add(k);
+    untouchedContracts.push({ file, target, via });
+  };
+  for (const file of changedSrc) {
+    if (isTestFile(file) || file.endsWith('.d.ts')) continue;
+    const h = hunks.get(file);
+    const tcs = contracts.thenChanges.get(file)
+      || (!prodSources.has(file) && baseContents.has(file) ? extractContracts(file, baseContents.get(file)).thenChanges : []);
+    for (const tc of tcs) {
+      if (changed.has(tc.target) || (renameMap.has(tc.target) && changed.has(renameMap.get(tc.target)))) continue;
+      const wholeFile = tc.startLine === 1 && tc.endLine === Infinity;
+      const overlaps = wholeFile || !h || !h.ranges.length || h.ranges.some((r) => r.start <= tc.endLine && r.end >= tc.startLine);
+      if (overlaps) addUntouchedContract(file, tc.target, 'LINT.ThenChange');
+    }
+    const seamIds = contracts.seamsByFile.get(file)
+      || (!prodSources.has(file) && baseContents.has(file) ? extractContracts(file, baseContents.get(file)).seams : []);
+    for (const id of seamIds) {
+      for (const peer of contracts.seamsById.get(id) || []) {
+        if (peer === file || changed.has(peer)) continue;
+        addUntouchedContract(file, peer, `@seam ${id}`);
+      }
+    }
+  }
+  untouchedContracts.sort((a, b) => a.file.localeCompare(b.file) || a.target.localeCompare(b.target) || a.via.localeCompare(b.via));
+
+  const untouchedCoChanged = [];
+  for (const file of changedSrc) {
+    if (!prodFileSet.has(file)) continue;
+    const total = coChange.fileCommits.get(file) || 0;
+    if (total < 3) continue;
+    for (const [peer, shared] of coChange.peersByFile.get(file) || []) {
+      if (shared < 3 || changed.has(peer) || !prodFileSet.has(peer)) continue;
+      if (reach.connected(file, peer)) continue;
+      if (shared / total < 0.4) continue;
+      untouchedCoChanged.push({ file, peer, shared, total });
+    }
+  }
+  untouchedCoChanged.sort((a, b) => (b.shared / b.total) - (a.shared / a.total) || b.shared - a.shared || a.file.localeCompare(b.file) || a.peer.localeCompare(b.peer));
+
+  const untouchedBoundaries = [];
+  for (const file of changedSrc) {
+    if (isTestFile(file) || file.endsWith('.d.ts')) continue;
+    const h = hunks.get(file);
+    if (!h || !h.lines.length) continue;
+    const touchedTokens = extractBoundaryTokens(file, h.lines.join('\n'));
+    if (!touchedTokens.size) continue;
+    const fileMod = moduleOf(file, root, modCache);
+    const peerToks = new Map();
+    for (const tok of touchedTokens) {
+      const holders = boundaries.tokenFiles.get(tok);
+      if (!holders || !holders.size || holders.size > BOUNDARY_MAX_FILES) continue;
+      const mods = boundaries.tokenModules.get(tok);
+      if (mods && mods.size > BOUNDARY_MAX_MODULES) continue;
+      for (const peer of holders) {
+        if (peer === file || changed.has(peer)) continue;
+        if (moduleOf(peer, root, modCache) === fileMod) continue;
+        if (reach.connected(file, peer)) continue;
+        if (!peerToks.has(peer)) peerToks.set(peer, new Set());
+        peerToks.get(peer).add(tok);
+      }
+    }
+    for (const [peer, toks] of peerToks) {
+      untouchedBoundaries.push({ file, peer, tokens: [...toks].sort() });
+    }
+  }
+  untouchedBoundaries.sort((a, b) => b.tokens.length - a.tokens.length || a.file.localeCompare(b.file) || a.peer.localeCompare(b.peer));
+
   return {
     base: baseRef,
     baseLabel,
     changedCount: changedSrc.length,
     ...diffGraphs(baseGraph, currGraph, changedSrc, fanInThreshold, root, currFullGraph, renameMap),
+    untouchedContracts,
+    untouchedCoChanged,
+    untouchedBoundaries,
     unresolved,
   };
 }
@@ -899,7 +1292,19 @@ export function findImpact(root, rawFiles) {
     return rel;
   });
   const unresolved = [];
-  const graph = buildGraph(root, files, { includeTypeOnly: true, unresolved });
+  const allSources = new Map();
+  const graph = buildGraph(root, files, { includeTypeOnly: true, unresolved, sources: allSources });
+  const prodSources = new Map();
+  for (const [f, src] of allSources) {
+    if (!isTestFile(f) && !f.endsWith('.d.ts')) prodSources.set(f, src);
+  }
+  const prodFileSet = new Set(prodSources.keys());
+  const modCache = new Map();
+  const reach = makeReachability(graph);
+  const contractIdx = buildContractIndex(prodSources);
+  const boundaryIdx = buildBoundaryIndex(root, prodSources, modCache);
+  const coChange = mineCoChange(root, prodFileSet, 'HEAD');
+
   const prodRev = new Map();
   const testRev = new Map();
   for (const [u, deps] of graph) {
@@ -935,7 +1340,48 @@ export function findImpact(root, rawFiles) {
       }
     }
     const tests = [...testHops.keys()].sort((a, b) => testHops.get(a) - testHops.get(b) || a.localeCompare(b));
-    return { file, direct, twoHop, transitiveCount: q.length - 1, tests };
+
+    const contracts = contractIdx.peersOf(file);
+
+    const coChanged = [];
+    const targetCommits = coChange.fileCommits.get(file) || 0;
+    if (targetCommits >= 3) {
+      for (const [peer, shared] of coChange.peersByFile.get(file) || []) {
+        if (shared < 3 || reach.connected(file, peer)) continue;
+        const peerCommits = coChange.fileCommits.get(peer) || 0;
+        if (peerCommits < 3) continue;
+        const pT = shared / targetCommits;
+        const pP = shared / peerCommits;
+        if (Math.max(pT, pP) < 0.35 || Math.min(pT, pP) < 0.15) continue;
+        coChanged.push({ file: peer, shared, targetCommits, peerCommits });
+      }
+      coChanged.sort((a, b) => ((2 * b.shared) / (b.targetCommits + b.peerCommits)) - ((2 * a.shared) / (a.targetCommits + a.peerCommits))
+        || b.shared - a.shared || a.file.localeCompare(b.file));
+    }
+
+    const sharedBoundaries = [];
+    const fileToks = boundaryIdx.fileTokens.get(file);
+    if (fileToks && fileToks.size) {
+      const fileMod = moduleOf(file, root, modCache);
+      const peerToks = new Map();
+      for (const tok of fileToks) {
+        const holders = boundaryIdx.tokenFiles.get(tok);
+        const mods = boundaryIdx.tokenModules.get(tok);
+        if (!holders || holders.size < 2 || holders.size > BOUNDARY_MAX_FILES) continue;
+        if (!mods || mods.size < 2 || mods.size > BOUNDARY_MAX_MODULES) continue;
+        for (const peer of holders) {
+          if (peer === file || moduleOf(peer, root, modCache) === fileMod || reach.connected(file, peer)) continue;
+          if (!peerToks.has(peer)) peerToks.set(peer, new Set());
+          peerToks.get(peer).add(tok);
+        }
+      }
+      for (const [peer, toks] of peerToks) {
+        sharedBoundaries.push({ file: peer, tokens: [...toks].sort() });
+      }
+      sharedBoundaries.sort((a, b) => b.tokens.length - a.tokens.length || a.file.localeCompare(b.file));
+    }
+
+    return { file, direct, twoHop, transitiveCount: q.length - 1, tests, contracts, coChanged, sharedBoundaries };
   });
   entries.unresolved = unresolved.filter((u) => !isTestFile(u.file));
   return entries;
@@ -1007,11 +1453,15 @@ function formatUnresolvedNote(unresolved) {
 }
 
 function formatDiff(res, showAll = false) {
-  const { base, baseLabel, changedCount = 0, newCycles, resolvedCycles = [], newCrossModuleEdges, hubs, unresolved = [] } = res;
+  const {
+    base, baseLabel, changedCount = 0, newCycles, resolvedCycles = [], newCrossModuleEdges, hubs,
+    untouchedContracts = [], untouchedCoChanged = [], untouchedBoundaries = [], unresolved = [],
+  } = res;
   const label = baseLabel || base || 'base';
   const header = `diff vs ${label} (${changedCount} changed)`;
   const note = formatUnresolvedNote(unresolved);
-  if (!newCycles.length && !resolvedCycles.length && !newCrossModuleEdges.length && !hubs.length) {
+  if (!newCycles.length && !resolvedCycles.length && !newCrossModuleEdges.length && !hubs.length
+    && !untouchedContracts.length && !untouchedCoChanged.length && !untouchedBoundaries.length) {
     return note ? `${header}: clean\n${note}` : `${header}: clean`;
   }
   const lines = [`${header}:`];
@@ -1047,6 +1497,24 @@ function formatDiff(res, showAll = false) {
       lines.push(`  ${h.file} (${h.dependents} dependents: ${h.sample.join(', ')}${more})`);
     }
     if (hubs.length > shown.length) lines.push(`  ... +${hubs.length - shown.length} more (pass --all for full list)`);
+  }
+  if (untouchedContracts.length) {
+    const shown = cap(untouchedContracts);
+    lines.push(`untouched contracts (${untouchedContracts.length}):`);
+    for (const c of shown) lines.push(`  ${c.file} -> ${c.target} (${c.via})`);
+    if (untouchedContracts.length > shown.length) lines.push(`  ... +${untouchedContracts.length - shown.length} more (pass --all for full list)`);
+  }
+  if (untouchedCoChanged.length) {
+    const shown = cap(untouchedCoChanged);
+    lines.push(`untouched co-changed peers (${untouchedCoChanged.length}):`);
+    for (const c of shown) lines.push(`  ${c.file} -> ${c.peer} (${c.shared}/${c.total} commits)`);
+    if (untouchedCoChanged.length > shown.length) lines.push(`  ... +${untouchedCoChanged.length - shown.length} more (pass --all for full list)`);
+  }
+  if (untouchedBoundaries.length) {
+    const shown = cap(untouchedBoundaries);
+    lines.push(`untouched boundary peers (${untouchedBoundaries.length}):`);
+    for (const b of shown) lines.push(`  ${b.file} -> ${b.peer} (${b.tokens.join(', ')})`);
+    if (untouchedBoundaries.length > shown.length) lines.push(`  ... +${untouchedBoundaries.length - shown.length} more (pass --all for full list)`);
   }
   if (note) lines.push(note);
   return lines.join('\n');
@@ -1091,6 +1559,9 @@ function formatImpact(entries, showAll = false) {
   let truncated = false;
   for (const e of entries) {
     const tests = e.tests || [];
+    const contracts = e.contracts || [];
+    const coChanged = e.coChanged || [];
+    const sharedBoundaries = e.sharedBoundaries || [];
     lines.push(`${e.file} (${e.direct.length} direct, ${e.twoHop.length} 2-hop, ${e.transitiveCount} transitive)`);
     if (e.direct.length) {
       const shown = showAll ? e.direct : e.direct.slice(0, 20);
@@ -1112,6 +1583,24 @@ function formatImpact(entries, showAll = false) {
     } else {
       lines.push('  tests (0): none');
     }
+    if (contracts.length) {
+      const shown = showAll ? contracts : contracts.slice(0, 6);
+      if (contracts.length > shown.length) truncated = true;
+      const more = contracts.length > shown.length ? `, +${contracts.length - shown.length} more` : '';
+      lines.push(`  contracts (${contracts.length}): ${shown.map((c) => `${c.file} (${c.via})`).join(', ')}${more}`);
+    }
+    if (coChanged.length) {
+      const shown = showAll ? coChanged : coChanged.slice(0, 6);
+      if (coChanged.length > shown.length) truncated = true;
+      const more = coChanged.length > shown.length ? `, +${coChanged.length - shown.length} more` : '';
+      lines.push(`  co-changed (no import) (${coChanged.length}): ${shown.map((c) => `${c.file} (${c.shared}/${c.targetCommits} target, ${c.shared}/${c.peerCommits} peer)`).join(', ')}${more}`);
+    }
+    if (sharedBoundaries.length) {
+      const shown = showAll ? sharedBoundaries : sharedBoundaries.slice(0, 6);
+      if (sharedBoundaries.length > shown.length) truncated = true;
+      const more = sharedBoundaries.length > shown.length ? `, +${sharedBoundaries.length - shown.length} more` : '';
+      lines.push(`  shared boundaries (no import) (${sharedBoundaries.length}): ${shown.map((b) => `${b.file} [${b.tokens.join(', ')}]`).join(', ')}${more}`);
+    }
   }
   if (truncated) lines.push('... pass --all for full list');
   if (note) lines.push(note);
@@ -1126,13 +1615,15 @@ Prints facts, not verdicts. Paths are repo-root-relative; exit 0 means ran (not 
 Modes:
   --diff [base]               New/resolved runtime cycles, first-time cross-module
                               edges (module = nearest package manifest below root,
-                              else 2-segment dir), and high fan-in hubs (>= --fan-in
-                              prod dependents) touched by the diff.
+                              else 2-segment dir), high fan-in hubs (>= --fan-in prod
+                              dependents), plus untouched contract tags, co-changed
+                              peers, and touched env/data-file boundary peers.
                               Default: uncommitted changes vs HEAD; on a clean tree,
                               merge-base with default branch (falling back to HEAD~1).
-  --impact <file> [file2...]  Pre-edit blast radius: direct, 2-hop (dependents of
-                              direct dependents), transitive prod dependents, plus
-                              test dependents, nearest first.
+  --impact <file> [file2...]  Pre-edit blast radius: direct, 2-hop, transitive prod
+                              dependents, nearest-first tests, plus declared contracts
+                              (LINT.IfChange/ThenChange, @seam), non-imported git
+                              co-changed peers, and cross-module env/data-file peers.
   --owners <term> [term2...]  Existing files and exported symbols matching terms
                               (ORs terms, splits camelCase; one distinctive word works best).
   --cycles                    All current runtime import cycles (ignores type-only imports).

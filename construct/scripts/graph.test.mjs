@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { buildGraph, diffGraphs, findCycles, findImpact, findOwners, moduleOf, runDiff } from './graph.mjs';
+import { buildGraph, diffGraphs, extractBoundaryTokens, extractContracts, findCycles, findImpact, findOwners, isTestFile, moduleOf, runDiff } from './graph.mjs';
 
 const GRAPH_BIN = join(dirname(fileURLToPath(import.meta.url)), 'graph.mjs');
 
@@ -637,5 +637,247 @@ describe('review hardening: aliases, unresolved notes, merge-base, renames, sani
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe('non-import seams: contracts, git co-change, and env/data-file boundaries', () => {
+  it('detects LINT.IfChange/ThenChange block overlap, non-source targets, and bidirectional --impact', () => {
+    const dir = makeTempRepo({
+      'src/engine.ts': [
+        '// LINT.IfChange(wire)',
+        'export const SCHEMA_V = 1;',
+        'export const FIELD = "status";',
+        '// LINT.ThenChange(',
+        '//   docs/wire.md,',
+        '//   ./ui.ts:wire',
+        '// )',
+        'export const unrelated = 1;',
+      ].join('\n') + '\n',
+      'src/ui.ts': 'export const ui = 1;\n',
+      'docs/wire.md': '# Wire v1\n',
+    });
+    try {
+      // Bidirectional in --impact: querying src/ui.ts shows src/engine.ts
+      const [uiImpact] = findImpact(dir, ['src/ui.ts']);
+      assert.deepEqual(uiImpact.contracts, [{ file: 'src/engine.ts', via: 'LINT.ThenChange' }]);
+
+      // Editing outside the IfChange block must NOT trigger untouchedContracts
+      writeFiles(dir, {
+        'src/engine.ts': [
+          '// LINT.IfChange(wire)',
+          'export const SCHEMA_V = 1;',
+          'export const FIELD = "status";',
+          '// LINT.ThenChange(',
+          '//   docs/wire.md,',
+          '//   ./ui.ts:wire',
+          '// )',
+          'export const unrelated = 2;',
+        ].join('\n') + '\n',
+      });
+      const outside = runDiff(dir, null, 5);
+      assert.equal(outside.untouchedContracts.length, 0);
+
+      // Editing inside the IfChange block flags both untouched targets
+      writeFiles(dir, {
+        'src/engine.ts': [
+          '// LINT.IfChange(wire)',
+          'export const SCHEMA_V = 2;',
+          'export const FIELD = "status";',
+          '// LINT.ThenChange(',
+          '//   docs/wire.md,',
+          '//   ./ui.ts:wire',
+          '// )',
+          'export const unrelated = 2;',
+        ].join('\n') + '\n',
+      });
+      const inside = runDiff(dir, null, 5);
+      assert.deepEqual(inside.untouchedContracts, [
+        { file: 'src/engine.ts', target: 'docs/wire.md', via: 'LINT.ThenChange' },
+        { file: 'src/engine.ts', target: 'src/ui.ts', via: 'LINT.ThenChange' },
+      ]);
+
+      // Updating docs/wire.md clears only that target
+      writeFiles(dir, { 'docs/wire.md': '# Wire v2\n' });
+      const partial = runDiff(dir, null, 5);
+      assert.deepEqual(partial.untouchedContracts, [
+        { file: 'src/engine.ts', target: 'src/ui.ts', via: 'LINT.ThenChange' },
+      ]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('links symmetric @seam tags across languages and ignores @seam inside string literals', () => {
+    const dir = makeTempRepo({
+      'engine/worker.rs': '// @seam job-format\npub const V: u32 = 1;\n',
+      'ui/view.ts': '// @seam job-format\nexport const v = 1;\n',
+      'src/noise.ts': 'export const doc = "// @seam job-format";\n',
+    });
+    try {
+      assert.deepEqual(extractContracts('src/noise.ts', 'export const doc = "// @seam job-format";\n').seams, []);
+      const [imp] = findImpact(dir, ['engine/worker.rs']);
+      assert.deepEqual(imp.contracts, [{ file: 'ui/view.ts', via: '@seam job-format' }]);
+
+      writeFiles(dir, { 'engine/worker.rs': '// @seam job-format\npub const V: u32 = 2;\n' });
+      const res = runDiff(dir, null, 5);
+      assert.deepEqual(res.untouchedContracts, [
+        { file: 'engine/worker.rs', target: 'ui/view.ts', via: '@seam job-format' },
+      ]);
+
+      const cli = execFileSync(process.execPath, [GRAPH_BIN, '--cwd', dir, '--diff'], { encoding: 'utf8' });
+      assert.ok(cli.includes('untouched contracts (1):'));
+      assert.ok(cli.includes('engine/worker.rs -> ui/view.ts (@seam job-format)'));
+
+      // Editing the twin clears the alert
+      writeFiles(dir, { 'ui/view.ts': '// @seam job-format\nexport const v = 2;\n' });
+      assert.equal(runDiff(dir, null, 5).untouchedContracts.length, 0);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('mines git co-change excluding static links and bulk sweeps, counts solo commits, and flags untouched peers in --diff', () => {
+    const dir = makeTempRepo({
+      'src/screen.ts': 'export const s = 0;\n',
+      'src/engine.ts': 'export const e = 0;\n',
+      'src/imported.ts': 'export const i = 0;\n',
+      'src/importer.ts': "import { i } from './imported';\nexport const x = i;\n",
+    });
+    try {
+      // 4 commits co-changing screen + engine (no import)
+      for (let k = 1; k <= 4; k++) {
+        writeFiles(dir, {
+          'src/screen.ts': `export const s = ${k};\n`,
+          'src/engine.ts': `export const e = ${k};\n`,
+        });
+        execFileSync('git', ['add', '.'], { cwd: dir });
+        execFileSync('git', ['commit', '-q', '-m', `pair ${k}`], { cwd: dir });
+      }
+      // 4 separate commits co-changing importer + imported (statically connected)
+      for (let k = 1; k <= 4; k++) {
+        writeFiles(dir, {
+          'src/imported.ts': `export const i = ${k};\n`,
+          'src/importer.ts': `import { i } from './imported';\nexport const x = i + ${k};\n`,
+        });
+        execFileSync('git', ['add', '.'], { cwd: dir });
+        execFileSync('git', ['commit', '-q', '-m', `static pair ${k}`], { cwd: dir });
+      }
+
+      // 3 bulk sweeps touching 17 prod files (must be ignored by maxFiles = 15)
+      for (let k = 1; k <= 3; k++) {
+        const bulk = {};
+        for (let b = 0; b < 17; b++) bulk[`src/bulk${b}.ts`] = `export const b = ${k};\n`;
+        writeFiles(dir, bulk);
+        execFileSync('git', ['add', '.'], { cwd: dir });
+        execFileSync('git', ['commit', '-q', '-m', `sweep ${k}`], { cwd: dir });
+      }
+
+      const [screenImpact] = findImpact(dir, ['src/screen.ts']);
+      assert.deepEqual(screenImpact.coChanged, [
+        { file: 'src/engine.ts', shared: 5, targetCommits: 5, peerCommits: 5 },
+      ]);
+      // Statically connected pair must NOT appear in coChanged
+      const [importerImpact] = findImpact(dir, ['src/importer.ts']);
+      assert.ok(!importerImpact.coChanged.some((c) => c.file === 'src/imported.ts'));
+      // Bulk sweep files must NOT appear in coChanged
+      const [bulkImpact] = findImpact(dir, ['src/bulk0.ts']);
+      assert.equal(bulkImpact.coChanged.length, 0);
+
+      // Editing screen alone flags engine in --diff
+      writeFiles(dir, { 'src/screen.ts': 'export const s = 99;\n' });
+      const diffRes = runDiff(dir, null, 5);
+      assert.deepEqual(diffRes.untouchedCoChanged, [
+        { file: 'src/screen.ts', peer: 'src/engine.ts', shared: 5, total: 5 },
+      ]);
+      const diffOut = execFileSync(process.execPath, [GRAPH_BIN, '--cwd', dir, '--diff'], { encoding: 'utf8' });
+      assert.ok(diffOut.includes('untouched co-changed peers (1):'));
+      assert.ok(diffOut.includes('src/screen.ts -> src/engine.ts (5/5 commits)'));
+
+      // Editing engine too clears the alert
+      writeFiles(dir, { 'src/engine.ts': 'export const e = 99;\n' });
+      assert.equal(runDiff(dir, null, 5).untouchedCoChanged.length, 0);
+
+      // Solo commits dilute the ratio accurately: add 9 solo commits to screen -> 5/14 < 0.40
+      execFileSync('git', ['checkout', '--', '.'], { cwd: dir });
+      for (let k = 10; k < 19; k++) {
+        writeFiles(dir, { 'src/screen.ts': `export const s = ${k};\n` });
+        execFileSync('git', ['add', '.'], { cwd: dir });
+        execFileSync('git', ['commit', '-q', '-m', `solo ${k}`], { cwd: dir });
+      }
+      writeFiles(dir, { 'src/screen.ts': 'export const s = 100;\n' });
+      assert.equal(runDiff(dir, null, 5).untouchedCoChanged.length, 0);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('detects cross-module env and data-file boundaries (including template literals) and flags diff-touched renames', () => {
+    const dir = makeTempRepo({
+      'pkg/engine/writer.ts': [
+        'export const tok = process.env.MY_APP_TOKEN || process.env.PATH;',
+        'export const pkg = "package.json";',
+        'export const pathOf = (dir: string) => `${dir}/job.json`;',
+        'export const unrelated = 1;',
+      ].join('\n') + '\n',
+      'pkg/ui/reader.py': [
+        'import os',
+        'tok = os.environ.get("MY_APP_TOKEN")',
+        'MANIFEST = "job.json"',
+      ].join('\n') + '\n',
+      'pkg/worker/run.rs': [
+        'pub fn run() { let _ = std::env::var("MY_APP_TOKEN"); }',
+      ].join('\n') + '\n',
+    });
+    try {
+      const toks = extractBoundaryTokens('pkg/engine/writer.ts', [
+        '// process.env.COMMENTED_OUT',
+        'const a = process.env.MY_APP_TOKEN || process.env.PATH;',
+        'const b = `${dir}/job.json`;',
+        'const c = "package.json";',
+      ].join('\n'));
+      assert.deepEqual([...toks].sort(), ['env:MY_APP_TOKEN', 'file:job.json']);
+
+      const [imp] = findImpact(dir, ['pkg/engine/writer.ts']);
+      assert.deepEqual(imp.sharedBoundaries, [
+        { file: 'pkg/ui/reader.py', tokens: ['env:MY_APP_TOKEN', 'file:job.json'] },
+        { file: 'pkg/worker/run.rs', tokens: ['env:MY_APP_TOKEN'] },
+      ]);
+
+      // Unrelated edit stays quiet in --diff
+      writeFiles(dir, {
+        'pkg/engine/writer.ts': [
+          'export const tok = process.env.MY_APP_TOKEN || process.env.PATH;',
+          'export const pkg = "package.json";',
+          'export const pathOf = (dir: string) => `${dir}/job.json`;',
+          'export const unrelated = 2;',
+        ].join('\n') + '\n',
+      });
+      assert.equal(runDiff(dir, null, 5).untouchedBoundaries.length, 0);
+
+      // Renaming job.json -> task.json in writer without updating reader.py triggers untouchedBoundaries!
+      writeFiles(dir, {
+        'pkg/engine/writer.ts': [
+          'export const tok = process.env.MY_APP_TOKEN || process.env.PATH;',
+          'export const pkg = "package.json";',
+          'export const pathOf = (dir: string) => `${dir}/task.json`;',
+          'export const unrelated = 2;',
+        ].join('\n') + '\n',
+      });
+      const res = runDiff(dir, null, 5);
+      assert.deepEqual(res.untouchedBoundaries, [
+        { file: 'pkg/engine/writer.ts', peer: 'pkg/ui/reader.py', tokens: ['file:job.json'] },
+      ]);
+      const cli = execFileSync(process.execPath, [GRAPH_BIN, '--cwd', dir, '--diff'], { encoding: 'utf8' });
+      assert.ok(cli.includes('untouched boundary peers (1):'));
+      assert.ok(cli.includes('pkg/engine/writer.ts -> pkg/ui/reader.py (file:job.json)'));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('excludes Rust _tests.rs and _test.rs files as tests', () => {
+    assert.equal(isTestFile('crates/a/src/flow_tests.rs'), true);
+    assert.equal(isTestFile('crates/a/src/unit_test.rs'), true);
+    assert.equal(isTestFile('crates/a/src/lib.rs'), false);
   });
 });

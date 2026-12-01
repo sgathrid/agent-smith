@@ -10,7 +10,7 @@ Get a branch ready to ship without running busywork. Scale the pass to the diff'
 
 ## Scope and risk
 
-Inspect the current branch diff against its base (or the files the person named). State in one line what changed and the risk level: small and local, medium, or risky (shared code, data formats, concurrency, security, public interfaces, or user-visible behavior).
+Inspect the current branch diff against its base (or the files the person named). When available, run `${CLAUDE_PLUGIN_ROOT}/skills/graph/SKILL.md` (`--diff`) to spot touched hubs, new module crossings, or untouched contract, co-changed and boundary peers. State in one line what changed and the risk level: small and local, medium, or risky (shared code, data formats, concurrency, security, public interfaces, or user-visible behavior).
 
 ## Live checklist
 
