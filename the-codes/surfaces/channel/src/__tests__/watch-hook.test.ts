@@ -172,7 +172,7 @@ test('the watch-hook notice carries follow-up and dropped-message markers', asyn
   fs.rmSync(repo, { recursive: true, force: true });
 });
 
-test('runJobWatch wakes promptly on disk writes via waitForChange without 2s polling', async () => {
+test('runJobWatch wakes on a disk write through fs.watch, not the fallback timer', async () => {
   const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'watch-fs-wake-'));
   const dir = path.join(repo, '.agent-smith', 'jobs', 'j-wake');
   fs.mkdirSync(dir, { recursive: true });
@@ -185,19 +185,33 @@ test('runJobWatch wakes promptly on disk writes via waitForChange without 2s pol
   };
   writeJob('running');
   const lines: string[] = [];
-  const t0 = Date.now();
+  // Every timer (recheck and fallback poll) is 5 s, so a wake well before that
+  // came from the change event. A loaded machine can't stretch that to 2.5 s.
+  const timerMs = 5_000;
+  let firstRead!: () => void;
+  const readOnce = new Promise<void>((r) => { firstRead = r; });
   const watchPromise = runJobWatch({
     cwd: repo,
     jobIds: ['j-wake'],
     timeoutMs: 10_000,
+    intervalMs: timerMs,
+    readJob: async (cwd, id, now) => { const job = await readJobFile(cwd, id, now); firstRead(); return job; },
     emit: (l) => { lines.push(l); },
   });
-  await new Promise((r) => setTimeout(r, 40));
+  // Write only once the watch has seen 'running', so the wake has to come from a
+  // change. The write repeats until the watch settles: on a loaded machine the first
+  // can land before the watcher is armed, and only the 5 s recheck would see it.
+  await readOnce;
   const writeAt = Date.now();
   writeJob('succeeded');
-  assert.equal(await watchPromise, 'done');
-  assert.ok(Date.now() - writeAt < 500, `expected fs.watch wakeup well under 500ms, took ${Date.now() - writeAt}ms`);
-  assert.ok(Date.now() - t0 < 1000, 'did not wait for 2s poll interval');
+  const rewrite = setInterval(() => writeJob('succeeded'), 50);
+  try {
+    assert.equal(await watchPromise, 'done');
+  } finally {
+    clearInterval(rewrite);
+  }
+  const tookMs = Date.now() - writeAt;
+  assert.ok(tookMs < timerMs / 2, `expected the fs.watch wakeup, not a ${timerMs} ms timer; took ${tookMs} ms`);
   assert.equal(lines.length, 1);
   assert.match(lines[0]!, /Fast.*done/);
   fs.rmSync(repo, { recursive: true, force: true });

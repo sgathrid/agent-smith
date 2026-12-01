@@ -36,9 +36,10 @@ function syntheticRepo(n: number): { repo: string; workers: number } {
   return { repo, workers };
 }
 
-function median(xs: number[]): number {
-  const s = [...xs].sort((a, b) => a - b);
-  return s[Math.floor(s.length / 2)]!;
+// The fastest of 40 lookups: load on the machine only adds time, so the minimum
+// tracks the lookup's own cost, while a scan over every job dir still shows ~10x.
+function fastest(xs: number[]): number {
+  return Math.min(...xs);
 }
 
 interface Timings { byName: number; byId: number; detailByName: number; detailById: number }
@@ -70,7 +71,7 @@ async function timeLookups(n: number): Promise<Timings> {
     assert.equal((await service.resolveWorkerHead(`job-${w}-2`)).jobId, `job-${w}-${TURNS_PER_WORKER}`);
     detailById.push(performance.now() - t0);
   }
-  return { byName: median(byName), byId: median(byId), detailByName: median(detailByName), detailById: median(detailById) };
+  return { byName: fastest(byName), byId: fastest(byId), detailByName: fastest(detailByName), detailById: fastest(detailById) };
 }
 
 test('perf: resolveWorkerHead lookup time stays flat from 100 to 1,000 job dirs once indexed', async () => {

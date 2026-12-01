@@ -35,6 +35,8 @@ test('cancel stops acceptance checks owned by a detached supervisor', async () =
     assert.ok(Date.now() - t0 < scaled(300_000), 'checks stopped promptly, not after the 600 s sleep');
   } finally {
     if (jobId !== null) await waitFor(() => existsSync(jobFile(repo, jobId!, FILES.ownerDone)), { timeoutMs: 60_000, message: 'supervisor to finish' }).catch(() => {});
-    rmSync(repo, { recursive: true, force: true });
+    // Something still wrote into the job directory after owner.done: deleting at
+    // once failed with ENOTEMPTY under load, so retry the way tasks.test.ts does.
+    rmSync(repo, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
   }
 });
