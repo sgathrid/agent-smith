@@ -10,7 +10,7 @@ Find what is actually wrong with a change, verify each finding against the code,
 
 ## Scope and intent
 
-Take what the person points at. Otherwise review the current branch against its base, or the uncommitted work. Gather the context a reviewer needs beyond the diff: callers, the types involved, the tests.
+Take what the person points at. Otherwise review the current branch against its base, or the uncommitted work. Gather the context a reviewer needs beyond the diff: callers, the types involved, the tests, and a compact seam dossier from `${CLAUDE_PLUGIN_ROOT}/skills/graph/SKILL.md` (`--diff`, plus `--impact` on key edited files) so reviewers start with touched hubs and untouched contract, co-changed or boundary peers instead of reading cold.
 
 State the intent in one paragraph, from the person's words, commit messages, the review description and the code. Reviewers judge against it. If you cannot tell what the change is for, ask before reviewing.
 

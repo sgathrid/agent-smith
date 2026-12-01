@@ -26,7 +26,7 @@ Follow what a symbol search misses:
 - data that crosses a boundary: an API response, a database column, a file or wire format, a config key, another language reading the same bytes;
 - feature flags, environment-specific paths, and code several hops downstream.
 
-A code index or call-graph tool, if one exists, speeds up the obvious part. `${CLAUDE_PLUGIN_ROOT}/skills/graph/SKILL.md` has a fast one for import cycles, cross-module edges, dependents and covering tests. None of these will find the rest.
+A code index or call-graph tool, if one exists, speeds up the obvious part. `${CLAUDE_PLUGIN_ROOT}/skills/graph/SKILL.md` gives a fast starting seam dossier: static dependents, covering tests, cycles, cross-module edges, plus untouched contracts, git co-changed peers and shared env or data-file boundaries. Open every untouched peer it surfaces, grep any wire or command literal you spot in the diff, and still read the code for execution order, timing and semantic drift.
 
 ## Weigh each risk
 

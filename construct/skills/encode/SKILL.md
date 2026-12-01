@@ -18,7 +18,7 @@ Guard against rule bloat. Avoid catch-all lints, style policing, and slow checks
 
 ## Pick the cheapest mechanism
 
-Follow the ladder in `${CLAUDE_PLUGIN_ROOT}/shared/principles.md#encode`, stopping at the lightest layer that holds. Reuse the repo's existing check runner and conventions; do not add a new linter, framework, or slow build step without asking.
+Follow the ladder in `${CLAUDE_PLUGIN_ROOT}/shared/principles.md#encode`, stopping at the lightest layer that holds. Reuse the repo's existing check runner and conventions; do not add a new linter, framework, or slow build step without asking. When two source files share a runtime format, command or invariant across a boundary that cannot share an import, `@seam <id>` comments link them symmetrically and `LINT.IfChange`/`LINT.ThenChange(<path>)` links a source block to another file (including docs or configs) for `${CLAUDE_PLUGIN_ROOT}/skills/graph/SKILL.md` at zero runtime cost.
 
 ## Make failures teach the fix
 

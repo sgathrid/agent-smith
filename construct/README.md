@@ -22,7 +22,7 @@ Not sure which one fits? Type `/construct:load` with your task and it picks one 
 | `architect` | settle the shape (usage, types, modules) before writing code |
 | `arena` | run several independent attempts and keep the best parts of each |
 | `encode` | selectively turn a recurring failure mode into a cheap mechanical check |
-| `graph` | see what depends on a file, which tests cover it, and whether a helper already exists |
+| `graph` | see dependents, covering tests, existing owners, and hidden seams (co-change, contract tags, shared env/data files) |
 | `interrogate` | have fresh reviewers, ideally on other models, try to break a change |
 | `preflight` | run a risk-scaled pre-ship pass over a branch before review or merge |
 | `no-comments` | strip pointless comments and turn real constraints into checks |
