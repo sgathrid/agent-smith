@@ -483,24 +483,28 @@ test('two concurrent follow_ups to an idle worker: one started, one queued, each
   assert.equal(prompts.match(/BETA/g)?.length, 1);
 });
 
+// Distinctive values: a short one like 'v1' can occur by chance in a temp-dir path.
+const TOKEN_VALUE = 'token-value-not-on-disk';
+const OTHER_VALUE = 'other-value-not-on-disk';
+
 test('env: set (passed), kept (vault, same service), dropped (fresh service = restart)', async () => {
   const repo = newRepo(); const ctrl = controlledProvider(); const s = serviceOn(repo, ctrl.provider);
-  const { t1 } = await startWorker(s, ctrl, { env: { TOKEN: 'v1' } });
-  assert.equal(t1.spec.env?.['TOKEN'], 'v1');
+  const { t1 } = await startWorker(s, ctrl, { env: { TOKEN: TOKEN_VALUE } });
+  assert.equal(t1.spec.env?.['TOKEN'], TOKEN_VALUE);
   await settle(repo, t1);
 
   let ready = ctrl.nextTurn();
   const kept = await s.followUp({ worker: 'w', prompt: 'a' });
   const t2 = await ready;
   assert.equal(kept.env, 'kept');
-  assert.equal(t2.spec.env?.['TOKEN'], 'v1');
+  assert.equal(t2.spec.env?.['TOKEN'], TOKEN_VALUE);
   await settle(repo, t2);
 
   ready = ctrl.nextTurn();
-  const set = await s.followUp({ worker: 'w', prompt: 'b', env: { OTHER: 'v2' } });
+  const set = await s.followUp({ worker: 'w', prompt: 'b', env: { OTHER: OTHER_VALUE } });
   const t3 = await ready;
   assert.equal(set.env, 'set');
-  assert.deepEqual(t3.spec.env, { TOKEN: 'v1', OTHER: 'v2' });
+  assert.deepEqual(t3.spec.env, { TOKEN: TOKEN_VALUE, OTHER: OTHER_VALUE });
   await settle(repo, t3);
 
   const restarted = serviceOn(repo, ctrl.provider);
@@ -511,7 +515,8 @@ test('env: set (passed), kept (vault, same service), dropped (fresh service = re
   assert.deepEqual(dropped.envKeys, ['TOKEN', 'OTHER']);
   assert.equal(dropped.warnings?.find((w) => /env TOKEN, OTHER not set/.test(w)), 'env TOKEN, OTHER not set: values live only in memory and were lost.');
   assert.equal(t4.spec.env, undefined);
-  assert.equal(JSON.stringify(readManifest(repo, t4.spec.jobId!)).includes('v1'), false, 'no env value on disk');
+  const onDisk = JSON.stringify(readManifest(repo, t4.spec.jobId!));
+  assert.ok(!onDisk.includes(TOKEN_VALUE) && !onDisk.includes(OTHER_VALUE), 'no env value on disk');
   t4.finish({ status: 'success', response: 'ok' });
 });
 

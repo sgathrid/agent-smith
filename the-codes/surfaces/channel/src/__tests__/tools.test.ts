@@ -935,9 +935,11 @@ test('status wait_ms on a worker waits until it is idle; on a job ID only until 
     resolveWorker: async (id: string) => (id === 'implement-smith-1' ? turn1 : head),
     resolveTurn: (id: string) => id,
   }), pollMs: 5 } as HandlerContext;
-  setTimeout(() => { head = detail({ jobId: 'implement-smith-2', workerId: 'w-ada', turn: 2, status: 'succeeded' }); }, 60);
+  const firstTimer = setTimeout(() => { head = detail({ jobId: 'implement-smith-2', workerId: 'w-ada', turn: 2, status: 'succeeded' }); }, 60);
   const byJob = body(await callTool(ctx, 'status', { id: 'implement-smith-1', wait_ms: 2_000 }));
   assert.deepEqual([byJob.jobId, byJob.stillRunning], ['implement-smith-1', false], 'a jobId settles with its own turn');
+  // Left pending, it would move head early in the worker wait below and end it too soon.
+  clearTimeout(firstTimer);
   const started = Date.now();
   head = turn1;
   setTimeout(() => { head = detail({ jobId: 'implement-smith-2', workerId: 'w-ada', turn: 2, status: 'succeeded' }); }, 60);
