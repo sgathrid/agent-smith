@@ -59,8 +59,23 @@ for (const file of files) {
   }
 }
 
+const loadFile = join(root, 'skills', 'load', 'SKILL.md');
+const readmeFile = join(root, 'README.md');
+const loadText = readFileSync(loadFile, 'utf8');
+const readmeText = readFileSync(readmeFile, 'utf8');
+const ENTRY_SKILLS = new Set(['load', 'redpill']);
+
 for (const dir of readdirSync(join(root, 'skills'))) {
-  if (!existsSync(join(root, 'skills', dir, 'SKILL.md'))) fail(join(root, 'skills', dir), 'no SKILL.md');
+  const skillDir = join(root, 'skills', dir);
+  if (!statSync(skillDir).isDirectory()) continue;
+  if (!existsSync(join(skillDir, 'SKILL.md'))) fail(skillDir, 'no SKILL.md');
+  if (!ENTRY_SKILLS.has(dir) && !loadText.includes(`\${CLAUDE_PLUGIN_ROOT}/skills/${dir}/SKILL.md`)) {
+    fail(loadFile, `missing catalog entry for skill "${dir}"`);
+  }
+  const readmeToken = dir === 'load' ? '/construct:load' : `| \`${dir}\` |`;
+  if (!readmeText.includes(readmeToken)) {
+    fail(readmeFile, `missing documentation entry for skill "${dir}"`);
+  }
 }
 
 if (problems.length) { console.log(problems.join('\n')); process.exit(1); }

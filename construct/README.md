@@ -21,7 +21,9 @@ Not sure which one fits? Type `/construct:load` with your task and it picks one 
 | `why` | find out why it was built that way, with sources and confidence |
 | `architect` | settle the shape (usage, types, modules) before writing code |
 | `arena` | run several independent attempts and keep the best parts of each |
+| `encode` | selectively turn a recurring failure mode into a cheap mechanical check |
 | `interrogate` | have fresh reviewers, ideally on other models, try to break a change |
+| `preflight` | run a risk-scaled pre-ship pass over a branch before review or merge |
 | `no-comments` | strip pointless comments and turn real constraints into checks |
 | `deslop` | clean AI-flavored code out of a branch |
 | `unslop` | clean AI-flavored prose out of writing |

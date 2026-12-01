@@ -17,7 +17,9 @@ If they gave no task, or the task could fit two skills in very different ways, a
 - why: find out why code is the way it is, from history and records. `${CLAUDE_PLUGIN_ROOT}/skills/why/SKILL.md`
 - architect: design the shape of a change before writing it. `${CLAUDE_PLUGIN_ROOT}/skills/architect/SKILL.md`
 - arena: several independent attempts at one task, then merge the best. `${CLAUDE_PLUGIN_ROOT}/skills/arena/SKILL.md`
+- encode: selectively turn a recurring failure mode into a cheap mechanical check. `${CLAUDE_PLUGIN_ROOT}/skills/encode/SKILL.md`
 - interrogate: have independent reviewers try to break a change. `${CLAUDE_PLUGIN_ROOT}/skills/interrogate/SKILL.md`
+- preflight: run a risk-scaled pre-ship pass over a branch before review or merge. `${CLAUDE_PLUGIN_ROOT}/skills/preflight/SKILL.md`
 - technical-writing: write or restructure docs, READMEs and specs. `${CLAUDE_PLUGIN_ROOT}/skills/technical-writing/SKILL.md`
 - unslop: strip machine-sounding patterns from prose. `${CLAUDE_PLUGIN_ROOT}/skills/unslop/SKILL.md`
 - deslop: strip machine-sounding patterns from code. `${CLAUDE_PLUGIN_ROOT}/skills/deslop/SKILL.md`
