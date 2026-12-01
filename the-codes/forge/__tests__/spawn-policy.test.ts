@@ -152,7 +152,7 @@ test('the brief names the workspace, context and checks when given', async () =>
   assert.match(sent, /orchestrating agent/);
   assert.ok(sent.includes(`Workspace: ${cwd}.`));
   assert.ok(sent.includes('Context: The release script needs it on Friday.'));
-  assert.ok(sent.includes("You're done when these checks pass. They run after you finish"));
+  assert.ok(sent.includes('These checks run automatically after you finish and decide acceptance:'));
   assert.ok(sent.includes('- tests: `npm test`'));
   assert.ok(sent.includes('for information only:\n- lint: `npm run lint` (in pkg)'), 'a non-blocking check is not presented as the bar');
   assert.ok(sent.includes(MODE_PRESETS.implement.guidance));
@@ -167,7 +167,7 @@ test('the brief leaves out context and checks when absent', async () => {
   await waitFor(() => f.specs.length === 1);
   const sent = f.specs[0]!.prompt;
   assert.doesNotMatch(sent, /Context:/);
-  assert.doesNotMatch(sent, /checks pass/);
+  assert.doesNotMatch(sent, /decide acceptance/);
   assert.doesNotMatch(sent, /for information only/);
   assert.ok(sent.includes(MODE_PRESETS.verify.guidance));
 });
@@ -201,7 +201,7 @@ test('workspace, checks, and closing lines vary by mode as specified', () => {
   const checks = [{ name: 'unit', command: 'npm test' }];
   const impl = buildBrief({ mode: 'implement', preset: MODE_PRESETS.implement, cwd: '/w', checks });
   assert.ok(impl.includes('Workspace: /w. Make changes only inside it; edits elsewhere go unreviewed.'));
-  assert.ok(impl.includes("You're done when these checks pass. They run after you finish, so run them yourself first if you can:"));
+  assert.ok(impl.includes('These checks run automatically after you finish and decide acceptance:'));
   assert.ok(impl.includes('Start your report with `Status: DONE`, `Status: DONE_WITH_CONCERNS` or `Status: BLOCKED`.'));
 
   const rev = buildBrief({ mode: 'review', preset: MODE_PRESETS.review, cwd: '/w', checks });

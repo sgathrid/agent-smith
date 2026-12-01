@@ -89,7 +89,7 @@ test("a stage's context and checks reach its worker's prompt, and a same-convers
   const view = JSON.parse(readFileSync(path.join(r, '.agent-smith', 'jobs', first.jobId!, 'view.json'), 'utf8')) as { preamble: string | null };
   assert.ok(view.preamble?.includes('Context: Ships in the next release.'));
   assert.ok(view.preamble?.includes('- unit: `true`'));
-  assert.ok(view.preamble?.includes("You're done when these checks pass"));
+  assert.ok(view.preamble?.includes('These checks run automatically after you finish and decide acceptance:'));
 
   const ctx = ctxFor(r, st);
   ctx.attempt = 2;

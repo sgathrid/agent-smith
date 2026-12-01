@@ -317,8 +317,8 @@ prompt, joined by a blank line:
 2. `Workspace: <cwd>` and that changes belong inside it. Pipeline stages omit this line,
    because `buildStagePrompt` already names the source workspace and output artifact;
 3. `Context: <context>` when `spawn_job.context` or `stage.context` is set;
-4. the checks as `name: command` (with `(in cwd)` when a check has its own), under "you're
-   done when these pass; they run after you finish". `blocking:false` checks are listed
+4. the checks as `name: command` (with `(in cwd)` when a check has its own), noting that
+   they run automatically after the worker finishes and decide acceptance. `blocking:false` checks are listed
    separately as information only. The service describes checks in the brief while the
    owning supervisor (or pipeline `runner.ts`) runs them;
 5. the mode's guidance, when the mode is in the closed set;
