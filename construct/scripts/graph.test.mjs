@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -879,5 +879,123 @@ describe('non-import seams: contracts, git co-change, and env/data-file boundari
     assert.equal(isTestFile('crates/a/src/flow_tests.rs'), true);
     assert.equal(isTestFile('crates/a/src/unit_test.rs'), true);
     assert.equal(isTestFile('crates/a/src/lib.rs'), false);
+  });
+
+  it('handles CRLF, multiline strings/docstrings, bracket lists, anchors, bare siblings, pure deletions, and deleted blocks', () => {
+    const dir = makeTempRepo({
+      'sub/a.py': [
+        '# header 1',
+        '# header 2',
+        '# header 3',
+        '# LINT.IfChange',
+        'VAL = 1',
+        '# LINT.ThenChange([bare.py, ../docs/spec.md#v1, ../../../escape.txt])',
+        '# footer 1',
+        '"""',
+        '# @seam fake_docstring_seam',
+        '# LINT.ThenChange(docs/fake.md)',
+        'os.getenv("FAKE_DOCSTRING_ENV")',
+        '"""',
+        'x = 1 # @seam real-seam',
+      ].join('\r\n') + '\r\n',
+      'sub/bare.py': 'BARE = 1\r\n# @seam real-seam\r\n',
+      'docs/spec.md': '# v1\n',
+    });
+    try {
+      const [imp] = findImpact(dir, ['sub/a.py']);
+      assert.deepEqual(imp.contracts, [
+        { file: 'docs/spec.md', via: 'LINT.ThenChange' },
+        { file: 'sub/bare.py', via: '@seam real-seam' },
+        { file: 'sub/bare.py', via: 'LINT.ThenChange' },
+      ]);
+      assert.deepEqual([...extractBoundaryTokens('sub/a.py', readFileSync(join(dir, 'sub/a.py'), 'utf8'))], []);
+
+      // Pure deletion of line 3 (above IfChange) and line 7 (after ThenChange) must NOT trigger IfChange
+      writeFiles(dir, {
+        'sub/a.py': [
+          '# header 1',
+          '# header 2',
+          '# LINT.IfChange',
+          'VAL = 1',
+          '# LINT.ThenChange([bare.py, ../docs/spec.md#v1, ../../../escape.txt])',
+          '"""',
+          '# @seam fake_docstring_seam',
+          '# LINT.ThenChange(docs/fake.md)',
+          'os.getenv("FAKE_DOCSTRING_ENV")',
+          '"""',
+          'x = 1 # @seam real-seam',
+        ].join('\r\n') + '\r\n',
+      });
+      const adjDel = runDiff(dir, null, 5);
+      assert.equal(adjDel.untouchedContracts.filter((c) => c.via === 'LINT.ThenChange').length, 0);
+
+      // Deleting the entire IfChange block MUST trigger untouchedContracts
+      writeFiles(dir, {
+        'sub/a.py': 'x = 1 # @seam real-seam\r\n',
+      });
+      const delBlock = runDiff(dir, null, 5);
+      assert.ok(delBlock.untouchedContracts.some((c) => c.target === 'docs/spec.md' && c.via === 'LINT.ThenChange'));
+      assert.ok(delBlock.untouchedContracts.some((c) => c.target === 'sub/bare.py' && c.via === 'LINT.ThenChange'));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('handles pure git mv without false alerts, Unicode paths, .gitignore, Go same-dir tests, Rust #[path]/cycles, and Python TYPE_CHECKING', () => {
+    const dir = makeTempRepo({
+      '.gitignore': 'ignored_dir/\n',
+      'go.mod': 'module example.com/demo\n\ngo 1.22\n',
+      'pkg/ledger/ledger.go': 'package ledger\nfunc Calc() int { return 1 }\n',
+      'pkg/ledger/ledger_test.go': 'package ledger\nfunc TestCalc() {}\n',
+      'crates/app/Cargo.toml': '[package]\nname = "app"\nversion = "0.1.0"\n',
+      'crates/app/src/lib.rs': 'pub mod sub;\n#[path = "alt_mod.rs"]\npub mod alt;\npub mod inner { pub mod leaf; }\n',
+      'crates/app/src/sub.rs': 'use crate::alt;\npub fn s() {}\n',
+      'crates/app/src/alt_mod.rs': 'pub fn a() {}\n',
+      'crates/app/src/inner/leaf.rs': 'pub fn l() {}\n',
+      'crates/app/src/runner.rs': 'const ENV_KEY: &str = "CROSS_LANG_FLAG";\npub fn r() { let _ = std::env::var(ENV_KEY); cmd.env("KUMO_OPT", "1"); }\n',
+      'crates/app/models/worker.py': 'import os\na = os.getenv("CROSS_LANG_FLAG")\nb = os.environ.get("KUMO_OPT")\n',
+      'py/tc_a.py': 'from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    from py import tc_b\n',
+      'py/tc_b.py': 'from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    from py import tc_a\n',
+      'src/café_a.ts': '// LINT.IfChange\nexport const x = 1;\n// LINT.ThenChange(docs/café.md)\n',
+      'docs/café.md': '# cafe\n',
+      'src/move_me.ts': '// @seam mv-seam\nexport const v = process.env.MV_TOKEN;\n',
+      'other/peer.ts': '// @seam mv-seam\nexport const p = process.env.MV_TOKEN;\n',
+    });
+    try {
+      // Gitignored file must not appear in scanFiles or --diff
+      writeFiles(dir, { 'ignored_dir/scratch.ts': "import { x } from '../src/café_a';\nexport const s = x;\n" });
+      assert.equal(runDiff(dir, null, 5).newCrossModuleEdges.length, 0);
+
+      // Go same-directory _test.go found in --impact
+      const [goImp] = findImpact(dir, ['pkg/ledger/ledger.go']);
+      assert.deepEqual(goImp.tests, ['pkg/ledger/ledger_test.go']);
+
+      // Rust #[path] + inline mod resolved with 0 unresolved, and no bogus Rust mod cycles or Python TYPE_CHECKING cycles
+      const cycOut = execFileSync(process.execPath, [GRAPH_BIN, '--cwd', dir, '--cycles'], { encoding: 'utf8' }).trim();
+      assert.equal(cycOut, 'clean');
+
+      // Cross-language same-crate boundary + local const env folding (Rust <-> Python)
+      const [pyImp] = findImpact(dir, ['crates/app/models/worker.py']);
+      assert.deepEqual(pyImp.sharedBoundaries, [
+        { file: 'crates/app/src/runner.rs', tokens: ['env:CROSS_LANG_FLAG', 'env:KUMO_OPT'] },
+      ]);
+
+      // Pure git mv must NOT fire false untouched contracts or boundaries
+      execFileSync('git', ['mv', 'src/move_me.ts', 'src/moved_me.ts'], { cwd: dir });
+      const mvRes = runDiff(dir, null, 5);
+      assert.equal(mvRes.changedCount, 1);
+      assert.equal(mvRes.untouchedContracts.length, 0);
+      assert.equal(mvRes.untouchedBoundaries.length, 0);
+
+      // Unicode filename edit triggers untouchedContracts cleanly
+      writeFiles(dir, { 'src/café_a.ts': '// LINT.IfChange\nexport const x = 2;\n// LINT.ThenChange(docs/café.md)\n' });
+      const uniRes = runDiff(dir, null, 5);
+      assert.ok(uniRes.untouchedContracts.some((c) => c.file === 'src/café_a.ts' && c.target === 'docs/café.md'));
+
+      // Conflicting modes exit non-zero
+      assert.throws(() => execFileSync(process.execPath, [GRAPH_BIN, '--cwd', dir, '--cycles', '--owners', 'foo'], { stdio: 'pipe' }));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
