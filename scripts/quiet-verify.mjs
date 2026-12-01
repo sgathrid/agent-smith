@@ -39,10 +39,16 @@ const PASS_LINE_RE = /^\s*(?:✔\s|\(pass\)\s|ok\s+\d+\b)/;
 const FAIL_START_RE = /^\s*(?:✖\s|\(fail\)\s|not ok\s+\d+\b)/;
 const INFO_SKIP_RE = /^\s*ℹ (?:tests|suites|pass|cancelled|skipped|todo|duration_ms)\b/;
 const FAIL_SUMMARY_RE = /^\s*(?:ℹ fail\b|\d+ fail\b)/;
+const TEST_FILE_HEADER_RE = /^[^\s(].*\.[cm]?[jt]sx?:\s*$/;
+const VALIDATE_SECTION_RE = /^\s*Validating\b/i;
+const VALIDATE_ERROR_START_RE = /^\s*(?:[✘✖✗]\s|Found \d+ errors?\b|.*Validation failed\b|Error:)/i;
+const VALIDATE_NOISE_START_RE = /^\s*(?:⚠\s*Found \d+ warnings?\b|About these checks:|These plugin directory checks|The directory also runs)/i;
 
 /**
  * Extract failing test blocks and failure summaries from noisy test output so
  * earlier passing tests and their console logs never crowd out real failures.
+ * Preserves preceding test file headers (e.g. `tests/engine/foo.test.tsx:`)
+ * before `(fail)` lines so each failing test is immediately identifiable.
  * Returns { text, structured } where `structured` indicates whether explicit
  * failure blocks were found (vs. an unstructured crash needing tail capping).
  */
@@ -62,11 +68,23 @@ export function extractTestFailures(text) {
   }
 
   // 2. Otherwise, collect explicit failure blocks (`✖ ...`, `(fail) ...`,
-  // `not ok ...`) plus their indented/attached assertion lines and fail counts.
+  // `not ok ...`) plus their preceding file header, attached assertion lines,
+  // and fail counts.
   const blocks = [];
   let inFailure = false;
+  let currentFileHeader = null;
+  let emittedFileHeader = null;
   for (const line of lines) {
+    if (TEST_FILE_HEADER_RE.test(line)) {
+      currentFileHeader = line.trim();
+      inFailure = false;
+      continue;
+    }
     if (FAIL_START_RE.test(line)) {
+      if (currentFileHeader && emittedFileHeader !== currentFileHeader) {
+        blocks.push(currentFileHeader);
+        emittedFileHeader = currentFileHeader;
+      }
       inFailure = true;
       blocks.push(line);
       continue;
@@ -99,6 +117,60 @@ export function extractTestFailures(text) {
   // and signal tail capping so the crash traceback at the bottom survives.
   const fallback = lines.filter((line) => !PASS_LINE_RE.test(line) && !INFO_SKIP_RE.test(line)).join('\n').trim();
   return { text: fallback, structured: false };
+}
+
+/**
+ * Extract failure details from `npm run test:plugin` (`claude plugin validate`
+ * followed by `claude plugin test`). Handles both plugin test `(fail)` blocks
+ * (with file headers) and `claude plugin validate` error blocks without dumping
+ * boilerplate warning walls.
+ */
+export function extractPluginFailures(text) {
+  const testResult = extractTestFailures(text);
+  if (testResult.structured) {
+    return testResult;
+  }
+
+  // No `(fail)` test blocks: likely a `claude plugin validate` failure.
+  const lines = text.split(/\r?\n/);
+  const kept = [];
+  let currentSection = null;
+  let emittedSection = null;
+  let inErrorBlock = false;
+
+  for (const line of lines) {
+    if (VALIDATE_SECTION_RE.test(line)) {
+      currentSection = line.trim();
+      inErrorBlock = false;
+      continue;
+    }
+    if (VALIDATE_NOISE_START_RE.test(line)) {
+      inErrorBlock = false;
+      continue;
+    }
+    if (VALIDATE_ERROR_START_RE.test(line)) {
+      if (currentSection && emittedSection !== currentSection) {
+        kept.push(currentSection);
+        emittedSection = currentSection;
+      }
+      inErrorBlock = true;
+      kept.push(line);
+      continue;
+    }
+    if (inErrorBlock) {
+      if (line === '' || /^\s/.test(line) || /^[•*-]\s/.test(line)) {
+        kept.push(line);
+      } else {
+        inErrorBlock = false;
+      }
+    }
+  }
+
+  const extracted = kept.join('\n').trim();
+  if (extracted) {
+    return { text: extracted, structured: true };
+  }
+  return testResult;
 }
 
 /**
@@ -260,7 +332,10 @@ export function runQuietVerify(argv = [], options = {}) {
       const elapsed = formatDuration(now() - start);
       const combined = [res.error?.message, res.stderr, res.stdout].filter(Boolean).join('\n');
       let capped;
-      if (step.isTest || step.isPluginTest) {
+      if (step.isPluginTest) {
+        const extracted = extractPluginFailures(combined);
+        capped = capOutput(extracted.text, { fromEnd: !extracted.structured });
+      } else if (step.isTest) {
         const extracted = extractTestFailures(combined);
         capped = capOutput(extracted.text, { fromEnd: !extracted.structured });
       } else {

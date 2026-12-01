@@ -5,6 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   capOutput,
+  extractPluginFailures,
   extractTestFailures,
   runQuietVerify,
 } from '../quiet-verify.mjs';
@@ -247,7 +248,10 @@ test('runQuietVerify --plugin prints 1-line summary on pass and preserves (fail)
       status: 1,
       stdout: [
         ...Array.from({ length: 100 }, (_, i) => `validator warning ${i}`),
-        '(pass) band renders',
+        'tests/engine/band.engine.test.tsx:',
+        '(pass) band renders [10ms]',
+        'tests/engine/team-pane.engine.test.tsx:',
+        '(pass) header renders [11ms]',
         '(fail) pane broken [12ms]',
         '  Expected "foo" to equal "bar"',
         ' 1 fail',
@@ -258,10 +262,45 @@ test('runQuietVerify --plugin prints 1-line summary on pass and preserves (fail)
   assert.equal(fail.code, 1);
   assert.equal(fail.stdout, '');
   assert.match(fail.stderr, /^✗ plugin tests failed \(\d+\.\ds\)/);
-  assert.match(fail.stderr, /\(fail\) pane broken/);
+  assert.match(fail.stderr, /tests\/engine\/team-pane\.engine\.test\.tsx:\n\(fail\) pane broken/);
+  assert.doesNotMatch(fail.stderr, /band\.engine\.test\.tsx/);
   assert.match(fail.stderr, /Expected "foo" to equal "bar"/);
   assert.doesNotMatch(fail.stderr, /\(pass\) band renders/);
   assert.doesNotMatch(fail.stderr, /validator warning 0/);
+});
+
+test('extractPluginFailures extracts claude plugin validate error blocks without warning boilerplate', () => {
+  const validateOutput = [
+    'Validating plugin manifest: /repo/the-codes/surfaces/mod/.claude-plugin/plugin.json',
+    '⚠ Found 2 warnings:',
+    ...Array.from({ length: 120 }, (_, i) => `• warning boilerplate line ${i}`),
+    'Validating hooks: /repo/the-codes/surfaces/mod/hooks/register.tsx',
+    '✘ Found 2 errors:',
+    '• line 12, column 5: error TS2322: Type string is not assignable to number.',
+    '• line 44, column 2: error TS2304: Cannot find name foo.',
+    'About these checks:',
+    ...Array.from({ length: 120 }, (_, i) => `trailing directory notice ${i}`),
+    '✘ Validation failed',
+  ].join('\n');
+
+  const extracted = extractPluginFailures(validateOutput);
+  assert.equal(extracted.structured, true);
+  assert.match(extracted.text, /Validating hooks:.*register\.tsx/);
+  assert.match(extracted.text, /✘ Found 2 errors:/);
+  assert.match(extracted.text, /error TS2322/);
+  assert.match(extracted.text, /error TS2304/);
+  assert.match(extracted.text, /✘ Validation failed/);
+  assert.doesNotMatch(extracted.text, /warning boilerplate line 0/);
+  assert.doesNotMatch(extracted.text, /trailing directory notice 0/);
+
+  const run = runQuietVerify(['--plugin'], {
+    cwd: repo,
+    exec: () => ({ status: 1, stdout: validateOutput, stderr: '' }),
+  });
+  assert.equal(run.code, 1);
+  assert.match(run.stderr, /^✗ plugin tests failed \(\d+\.\ds\)/);
+  assert.match(run.stderr, /error TS2322/);
+  assert.doesNotMatch(run.stderr, /warning boilerplate line 0/);
 });
 
 test('CLI smoke: quiet-verify --construct, --help, and unknown flag', () => {

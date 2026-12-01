@@ -1,6 +1,6 @@
 # Agent Smith: working in this repo
 
-`npm run verify` (typecheck and node tests) and `npm run test:plugin` (the mod under Claude Code's engine) must pass. CI runs both, plus the two release checks below. For compact 1-line-on-pass output, use `npm run verify:quiet` and `npm run test:plugin:quiet`.
+`npm run verify` (typecheck and node tests) and `npm run test:plugin` (the mod under Claude Code's engine) must pass. CI runs both, plus the two release checks below. For compact 1-line-on-pass output, use `npm run verify:quiet` (also runs `construct/scripts/check.mjs`), `npm run verify:quiet -- --fast` (typecheck + construct, ~3s for the inner loop), and `npm run test:plugin:quiet`; failure output is filtered and sufficient to fix from.
 
 ## Shipping a change to users
 
