@@ -23,7 +23,7 @@ const cleanup = () => rmSync(root, { recursive: true, force: true });
 
 const extra = process.argv.slice(2);
 const files = extra.length > 0 ? extra : [
-  'the-codes/**/*.test.ts', 'the-codes/**/*.node-test.ts', '!the-codes/**/node_modules/**', 'scripts/testing/smoke.test.mjs',
+  'the-codes/**/*.test.ts', 'the-codes/**/*.node-test.ts', '!the-codes/**/node_modules/**', 'scripts/testing/smoke.test.mjs', 'scripts/testing/quiet-verify.test.mjs',
 ];
 
 const child = spawn(process.execPath, ['--test', '--test-timeout=300000', '--experimental-strip-types', ...files], {

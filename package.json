@@ -23,7 +23,9 @@
     "setup:claude": "npm run build:plugin && claude plugin validate builds/local-plugin/agent-smith && node scripts/agent-smith.mjs setup --local",
     "uninstall:claude": "node scripts/agent-smith.mjs uninstall --local",
     "test:plugin": "claude plugin validate the-codes/surfaces/mod && claude plugin test the-codes/surfaces/mod",
-    "verify": "npm run typecheck && npm test"
+    "test:plugin:quiet": "node scripts/quiet-verify.mjs --plugin",
+    "verify": "npm run typecheck && npm test",
+    "verify:quiet": "node scripts/quiet-verify.mjs"
   },
   "devDependencies": {
     "@rollup/plugin-commonjs": "^29.0.3",
