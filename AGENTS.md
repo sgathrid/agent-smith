@@ -2,6 +2,8 @@
 
 `npm run verify` (typecheck and node tests) and `npm run test:plugin` (the mod under Claude Code's engine) must pass. CI runs both, plus the two release checks below. For compact 1-line-on-pass output, use `npm run verify:quiet` (also runs `construct/scripts/check.mjs`), `npm run verify:quiet -- --fast` (typecheck + construct, ~3s for the inner loop), and `npm run test:plugin:quiet`; failure output is filtered and sufficient to fix from.
 
+Before editing a shared module, `node construct/scripts/graph.mjs --impact <file>` lists its dependents and the tests that cover it, nearest first; `--owners <word>` finds an existing helper before you add one. It reads static imports only, so it informs your judgment about ownership and blast radius and doesn't replace it.
+
 ## Shipping a change to users
 
 Users install the committed build in `builds/local-plugin/agent-smith/`, not the source. Claude Code stores an installed plugin by its `version`. If the build changes and the version doesn't, users never receive it, and `claude plugin update` tells them they're current.

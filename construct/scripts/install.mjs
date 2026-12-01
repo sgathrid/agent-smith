@@ -98,9 +98,9 @@ function install(t) {
     }
     console.log("  codex: agents/openai.yaml sets allow_implicit_invocation: false; invoke with $name or /skills.");
   } else if (t.policy === "opencode") {
-    console.log("  opencode: disable-model-invocation: true in each SKILL.md hides it from the model; invoke with @name.");
+    console.log("  opencode: disable-model-invocation: true hides each skill except graph from the model; invoke with @name.");
   } else {
-    console.log("  custom: disable-model-invocation: true in each SKILL.md; this tool may need its own setting to stay user-invoked.");
+    console.log("  custom: disable-model-invocation: true in each SKILL.md except graph; this tool may need its own setting to stay user-invoked.");
   }
   put(join(t.home, MANIFEST), JSON.stringify({ files: written }, null, 2) + "\n");
   return written;

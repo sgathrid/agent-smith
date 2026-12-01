@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Agent Smith 0.6.0</title>
+<style>
+  :root {
+    --bg: #070908;
+    --ink: #eef2ee;
+    --muted: #7d8a82;
+    --faint: #2a332e;
+    --green: #4dffa0;
+    --green-dim: #1f6b46;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { width: 1280px; height: 640px; overflow: hidden; }
+  body {
+    background:
+      radial-gradient(620px 420px at 860px 300px, rgba(77, 255, 160, 0.13), transparent 70%),
+      radial-gradient(circle at 1px 1px, rgba(255, 255, 255, 0.055) 1px, transparent 1.5px) 0 0 / 24px 24px,
+      var(--bg);
+    color: var(--ink);
+    font-family: "SF Mono", Menlo, "JetBrains Mono", monospace;
+    position: relative;
+  }
+  .left { position: absolute; left: 72px; top: 64px; width: 430px; height: 512px; display: flex; flex-direction: column; justify-content: space-between; }
+  .logo svg { height: 40px; width: auto; display: block; margin-left: -15px; }
+  .name { margin-top: 18px; font-size: 15px; letter-spacing: 4px; text-transform: uppercase; color: var(--muted); }
+  .version {
+    margin-top: 2px; margin-left: -6px;
+    font-family: -apple-system, "SF Pro Display", "Helvetica Neue", sans-serif;
+    font-size: 148px; font-weight: 800; letter-spacing: -7px; line-height: 1;
+  }
+  .version .dot { color: var(--green); }
+  .tag { margin-top: 14px; font-size: 25px; font-weight: 600; letter-spacing: -0.5px; }
+  .tag em { font-style: normal; color: var(--green); }
+  .ships { font-size: 13.5px; line-height: 2; color: var(--muted); white-space: nowrap; }
+  .ships b { color: var(--ink); font-weight: 600; display: inline-block; width: 168px; }
+  .right { position: absolute; left: 548px; top: 56px; width: 668px; }
+  .cmd { margin-top: 6px; font-size: 14px; color: var(--muted); white-space: pre; }
+  .cmd .p { color: var(--green); }
+  .cmd .w { color: var(--ink); }
+  svg text { font-family: "SF Mono", Menlo, monospace; }
+</style>
+</head>
+<body>
+  <section class="left">
+    <div>
+      <div class="logo">
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 464 128" shape-rendering="crispEdges" aria-hidden="true">
+          <g fill="#eef2ee"><rect x="64" y="32" width="144" height="16"/><rect x="256" y="32" width="144" height="16"/><rect x="48" y="48" width="368" height="16"/><rect x="80" y="64" width="128" height="16"/><rect x="256" y="64" width="128" height="16"/><rect x="96" y="80" width="96" height="16"/><rect x="272" y="80" width="96" height="16"/></g>
+          <g fill="#4dffa0"><rect x="112" y="64" width="64" height="16"/><rect x="288" y="64" width="64" height="16"/></g>
+        </svg>
+      </div>
+      <div class="name">Agent Smith</div>
+      <div class="version">0<span class="dot">.</span>6<span class="dot">.</span>0</div>
+      <div class="tag">Eyes, <em>not handcuffs.</em></div>
+    </div>
+    <div class="ships">
+      <div><b>graph</b>dependents and tests in 0.2s</div>
+      <div><b>verify:quiet</b>106 KB of output becomes one line</div>
+      <div><b>encode · preflight</b>new Construct skills</div>
+    </div>
+  </section>
+
+  <section class="right">
+    <svg id="cone" width="668" height="470" viewBox="0 0 668 470" xmlns="http://www.w3.org/2000/svg"></svg>
+    <div class="cmd"><span class="p">$</span> <span class="w">graph --impact hooks/clock.ts</span>
+  1 direct · 9 2-hop · 33 transitive · <span class="p">tests (46), nearest first</span></div>
+  </section>
+
+<script>
+  const svg = document.getElementById('cone');
+  const NS = 'http://www.w3.org/2000/svg';
+  const el = (tag, attrs, text) => {
+    const n = document.createElementNS(NS, tag);
+    for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v);
+    if (text) n.textContent = text;
+    svg.appendChild(n);
+    return n;
+  };
+  const MID = 250;
+  const column = (x, count, span) => Array.from({ length: count }, (_, i) => ({ x, y: count === 1 ? MID : MID - span / 2 + (span * i) / (count - 1) }));
+  const layers = [
+    { label: 'target', nodes: column(34, 1, 0) },
+    { label: 'direct 1', nodes: column(170, 1, 0) },
+    { label: '2-hop 9', nodes: column(322, 9, 250) },
+    { label: 'transitive 33', nodes: column(474, 23, 366) },
+    { label: 'tests 46', nodes: column(626, 46, 420) },
+  ];
+  const curve = (a, b) => {
+    const mx = (a.x + b.x) / 2;
+    return `M${a.x},${a.y} C${mx},${a.y} ${mx},${b.y} ${b.x},${b.y}`;
+  };
+  const nearest = (from, to) => to.reduce((best, n) => (Math.abs(n.y - from.y) < Math.abs(best.y - from.y) ? n : best));
+  const edges = (from, to, stroke, opacity, width) => {
+    for (const b of to) {
+      const a = from.length === 1 ? from[0] : nearest(b, from);
+      el('path', { d: curve(a, b), fill: 'none', stroke, 'stroke-opacity': opacity, 'stroke-width': width });
+    }
+  };
+  edges(layers[3].nodes, layers[4].nodes, '#4dffa0', 0.16, 1);
+  edges(layers[2].nodes, layers[3].nodes, '#eef2ee', 0.16, 1);
+  edges(layers[1].nodes, layers[2].nodes, '#eef2ee', 0.34, 1.2);
+  edges(layers[0].nodes, layers[1].nodes, '#4dffa0', 0.9, 2);
+
+  for (const n of layers[4].nodes) el('rect', { x: n.x - 3, y: n.y - 3, width: 6, height: 6, fill: '#4dffa0' });
+  for (const n of layers[3].nodes) el('circle', { cx: n.x, cy: n.y, r: 3, fill: '#7d8a82' });
+  for (const n of layers[2].nodes) el('circle', { cx: n.x, cy: n.y, r: 5, fill: '#eef2ee' });
+  for (const n of layers[1].nodes) el('circle', { cx: n.x, cy: n.y, r: 7, fill: '#eef2ee' });
+  const t = layers[0].nodes[0];
+  el('circle', { cx: t.x, cy: t.y, r: 22, fill: '#4dffa0', 'fill-opacity': 0.14 });
+  el('circle', { cx: t.x, cy: t.y, r: 10, fill: '#4dffa0' });
+
+  for (const layer of layers) {
+    const x = layer.nodes[0].x;
+    const tests = layer.label.startsWith('tests');
+    el('text', { x, y: 14, 'text-anchor': x < 60 ? 'start' : x > 600 ? 'end' : 'middle', 'font-size': 11.5, 'letter-spacing': 1.4, fill: tests ? '#4dffa0' : '#7d8a82' }, layer.label.toUpperCase());
+  }
+  el('text', { x: 20, y: MID + 46, 'font-size': 13, fill: '#eef2ee' }, 'clock.ts');
+  el('text', { x: 170, y: MID + 30, 'text-anchor': 'middle', 'font-size': 13, fill: '#eef2ee' }, 'format.ts');
+</script>
+</body>
+</html>
