@@ -921,25 +921,21 @@ export function findImpact(root, rawFiles) {
       }
     }
     const twoHop = [...twoHopSet].sort();
-    const visited = new Set([file]);
-    const q = [...direct];
-    for (const d of direct) visited.add(d);
+    const depth = new Map([[file, 0]]);
+    const q = [file];
     for (let i = 0; i < q.length; i++) {
       for (const nxt of prodRev.get(q[i]) || []) {
-        if (!visited.has(nxt)) { visited.add(nxt); q.push(nxt); }
+        if (!depth.has(nxt)) { depth.set(nxt, depth.get(q[i]) + 1); q.push(nxt); }
       }
     }
-    const directTests = [...new Set(testRev.get(file) || [])].sort();
-    const directTestSet = new Set(directTests);
-    const transTestSet = new Set();
-    for (const dep of visited) {
-      if (dep === file) continue;
+    const testHops = new Map();
+    for (const dep of q) {
       for (const t of testRev.get(dep) || []) {
-        if (!directTestSet.has(t)) transTestSet.add(t);
+        if (!testHops.has(t)) testHops.set(t, depth.get(dep));
       }
     }
-    const tests = [...directTests, ...[...transTestSet].sort()];
-    return { file, direct, twoHop, transitiveCount: visited.size - 1, tests };
+    const tests = [...testHops.keys()].sort((a, b) => testHops.get(a) - testHops.get(b) || a.localeCompare(b));
+    return { file, direct, twoHop, transitiveCount: q.length - 1, tests };
   });
   entries.unresolved = unresolved.filter((u) => !isTestFile(u.file));
   return entries;
@@ -1136,7 +1132,7 @@ Modes:
                               merge-base with default branch (falling back to HEAD~1).
   --impact <file> [file2...]  Pre-edit blast radius: direct, 2-hop (dependents of
                               direct dependents), transitive prod dependents, plus
-                              direct and transitive test dependents.
+                              test dependents, nearest first.
   --owners <term> [term2...]  Existing files and exported symbols matching terms
                               (ORs terms, splits camelCase; one distinctive word works best).
   --cycles                    All current runtime import cycles (ignores type-only imports).

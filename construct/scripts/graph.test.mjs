@@ -435,19 +435,21 @@ describe('graph.mjs --impact and package-root grouping', () => {
     }
   });
 
-  it('includes transitive tests via re-exports in --impact (direct tests first, then transitive)', () => {
+  it('includes transitive tests via re-exports in --impact, nearest first', () => {
     const dir = mkdtempSync(join(tmpdir(), 'construct-impact-trans-tests-'));
     try {
       writeFiles(dir, {
         'src/leaf.ts': 'export const leaf = 1;\n',
         'src/barrel.ts': "export { leaf } from './leaf';\n",
+        'src/app.ts': "import { leaf } from './barrel';\nexport const app = leaf;\n",
         'src/direct.test.ts': "import { leaf } from './leaf';\nexport const d = leaf;\n",
         'src/consumer.test.ts': "import { leaf } from './barrel';\nexport const c = leaf;\n",
+        'src/a-far.test.ts': "import { app } from './app';\nexport const f = app;\n",
       });
       const [imp] = findImpact(dir, ['src/leaf.ts']);
-      assert.deepEqual(imp.tests, ['src/direct.test.ts', 'src/consumer.test.ts']);
+      assert.deepEqual(imp.tests, ['src/direct.test.ts', 'src/consumer.test.ts', 'src/a-far.test.ts']);
       const out = execFileSync(process.execPath, [GRAPH_BIN, '--cwd', dir, '--impact', 'src/leaf.ts'], { encoding: 'utf8' }).trim();
-      assert.ok(out.includes('tests (2): src/direct.test.ts, src/consumer.test.ts'));
+      assert.ok(out.includes('tests (3): src/direct.test.ts, src/consumer.test.ts, src/a-far.test.ts'));
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
