@@ -810,18 +810,24 @@ function parseNameStatus(out, changed, renameMap) {
 export function runDiff(cwd, baseArg, fanInThreshold = 5) {
   const root = git(cwd, ['rev-parse', '--show-toplevel']).trim();
   let baseRef = baseArg;
+  let baseLabel = baseArg || '';
   const changed = new Set();
   const renameMap = new Map();
 
   if (baseRef) {
     git(root, ['rev-parse', '--verify', `${baseRef}^{commit}`]);
-    try { baseRef = git(root, ['merge-base', baseRef, 'HEAD']).trim(); } catch {}
+    try {
+      const mb = git(root, ['merge-base', baseRef, 'HEAD']).trim();
+      baseLabel = `${baseArg} (merge-base)`;
+      baseRef = mb;
+    } catch {}
     parseNameStatus(git(root, ['diff', '-M', '--name-status', baseRef]), changed, renameMap);
     for (const f of git(root, ['ls-files', '--others', '--exclude-standard']).split('\n').filter(Boolean)) changed.add(toPosix(f));
   } else {
     const dirty = git(root, ['status', '--porcelain']).trim();
     if (dirty) {
       baseRef = 'HEAD';
+      baseLabel = 'HEAD (uncommitted)';
       parseNameStatus(git(root, ['diff', '-M', '--name-status', 'HEAD']), changed, renameMap);
       for (const f of git(root, ['ls-files', '--others', '--exclude-standard']).split('\n').filter(Boolean)) changed.add(toPosix(f));
     } else {
@@ -833,14 +839,16 @@ export function runDiff(cwd, baseArg, fanInThreshold = 5) {
       }
       if (mb && mb !== headSha) {
         baseRef = mb;
+        baseLabel = `${defBranch} (merge-base)`;
         parseNameStatus(git(root, ['diff', '-M', '--name-status', baseRef, 'HEAD']), changed, renameMap);
       } else {
         try {
           git(root, ['rev-parse', '--verify', 'HEAD~1^{commit}']);
           baseRef = 'HEAD~1';
+          baseLabel = 'HEAD~1';
           parseNameStatus(git(root, ['diff', '-M', '--name-status', 'HEAD~1', 'HEAD']), changed, renameMap);
         } catch {
-          return { base: null, changedCount: 0, newCycles: [], resolvedCycles: [], newCrossModuleEdges: [], hubs: [], unresolved: [] };
+          return { base: null, baseLabel: 'initial commit', changedCount: 0, newCycles: [], resolvedCycles: [], newCrossModuleEdges: [], hubs: [], unresolved: [] };
         }
       }
     }
@@ -871,6 +879,7 @@ export function runDiff(cwd, baseArg, fanInThreshold = 5) {
   const changedSrc = [...changed].filter((f) => SRC_EXTS.has(extname(f)));
   return {
     base: baseRef,
+    baseLabel,
     changedCount: changedSrc.length,
     ...diffGraphs(baseGraph, currGraph, changedSrc, fanInThreshold, root, currFullGraph, renameMap),
     unresolved,
@@ -920,7 +929,16 @@ export function findImpact(root, rawFiles) {
         if (!visited.has(nxt)) { visited.add(nxt); q.push(nxt); }
       }
     }
-    const tests = [...new Set(testRev.get(file) || [])].sort();
+    const directTests = [...new Set(testRev.get(file) || [])].sort();
+    const directTestSet = new Set(directTests);
+    const transTestSet = new Set();
+    for (const dep of visited) {
+      if (dep === file) continue;
+      for (const t of testRev.get(dep) || []) {
+        if (!directTestSet.has(t)) transTestSet.add(t);
+      }
+    }
+    const tests = [...directTests, ...[...transTestSet].sort()];
     return { file, direct, twoHop, transitiveCount: visited.size - 1, tests };
   });
   entries.unresolved = unresolved.filter((u) => !isTestFile(u.file));
@@ -993,12 +1011,14 @@ function formatUnresolvedNote(unresolved) {
 }
 
 function formatDiff(res, showAll = false) {
-  const { newCycles, resolvedCycles = [], newCrossModuleEdges, hubs, unresolved = [] } = res;
+  const { base, baseLabel, changedCount = 0, newCycles, resolvedCycles = [], newCrossModuleEdges, hubs, unresolved = [] } = res;
+  const label = baseLabel || base || 'base';
+  const header = `diff vs ${label} (${changedCount} changed)`;
   const note = formatUnresolvedNote(unresolved);
   if (!newCycles.length && !resolvedCycles.length && !newCrossModuleEdges.length && !hubs.length) {
-    return note ? `clean\n${note}` : 'clean';
+    return note ? `${header}: clean\n${note}` : `${header}: clean`;
   }
-  const lines = [];
+  const lines = [`${header}:`];
   const cap = (arr) => (showAll ? arr : arr.slice(0, 20));
   if (newCycles.length) {
     const sorted = [...newCycles].sort((a, b) => a.length - b.length || a.join(' -> ').localeCompare(b.join(' -> ')));
@@ -1071,19 +1091,11 @@ function formatCycles(cycles, unresolved = [], showAll = false) {
 
 function formatImpact(entries, showAll = false) {
   const note = formatUnresolvedNote(entries.unresolved);
-  if (entries.every((e) => e.transitiveCount === 0 && (!e.tests || e.tests.length === 0))) {
-    return note ? `clean\n${note}` : 'clean';
-  }
   const lines = [];
   let truncated = false;
   for (const e of entries) {
     const tests = e.tests || [];
-    if (e.transitiveCount === 0 && !tests.length) { lines.push(`${e.file} (0 dependents)`); continue; }
-    if (e.transitiveCount === 0) {
-      lines.push(`${e.file} (0 prod dependents, ${tests.length} tests)`);
-    } else {
-      lines.push(`${e.file} (${e.direct.length} direct, ${e.twoHop.length} 2-hop, ${e.transitiveCount} transitive)`);
-    }
+    lines.push(`${e.file} (${e.direct.length} direct, ${e.twoHop.length} 2-hop, ${e.transitiveCount} transitive)`);
     if (e.direct.length) {
       const shown = showAll ? e.direct : e.direct.slice(0, 20);
       if (e.direct.length > shown.length) truncated = true;
@@ -1101,6 +1113,8 @@ function formatImpact(entries, showAll = false) {
       if (tests.length > shown.length) truncated = true;
       const more = tests.length > shown.length ? `, +${tests.length - shown.length} more` : '';
       lines.push(`  tests (${tests.length}): ${shown.join(', ')}${more}`);
+    } else {
+      lines.push('  tests (0): none');
     }
   }
   if (truncated) lines.push('... pass --all for full list');
@@ -1111,17 +1125,21 @@ function formatImpact(entries, showAll = false) {
 const HELP = `Usage: node graph.mjs <mode> [options]
 
 Fast, zero-dep codebase graph microscope (JS/TS, Python, Go, Rust).
-Prints facts, not verdicts; exits 0 with "clean" when quiet.
+Prints facts, not verdicts. Paths are repo-root-relative; exit 0 means ran (not "clean").
 
 Modes:
   --diff [base]               New/resolved runtime cycles, first-time cross-module
-                              edges, and high fan-in hubs touched by the diff.
+                              edges (module = nearest package manifest below root,
+                              else 2-segment dir), and high fan-in hubs (>= --fan-in
+                              prod dependents) touched by the diff.
                               Default: uncommitted changes vs HEAD; on a clean tree,
                               merge-base with default branch (falling back to HEAD~1).
-  --impact <file> [file2...]  Pre-edit blast radius: direct, 2-hop, transitive prod
-                              dependents, plus test dependents.
-  --owners <term> [term2...]  Existing files and exported symbols matching terms.
-  --cycles                    All current runtime import cycles in the repo.
+  --impact <file> [file2...]  Pre-edit blast radius: direct, 2-hop (dependents of
+                              direct dependents), transitive prod dependents, plus
+                              direct and transitive test dependents.
+  --owners <term> [term2...]  Existing files and exported symbols matching terms
+                              (ORs terms, splits camelCase; one distinctive word works best).
+  --cycles                    All current runtime import cycles (ignores type-only imports).
 
 Options:
   --cwd <dir>     Run against another directory or repo (default: current dir)

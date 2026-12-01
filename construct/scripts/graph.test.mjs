@@ -117,7 +117,7 @@ describe('graph.mjs --diff', () => {
       execFileSync('git', ['add', '.'], { cwd: dir });
       execFileSync('git', ['commit', '-q', '-m', 'second'], { cwd: dir });
       const out = execFileSync(process.execPath, [GRAPH_BIN, '--diff'], { cwd: dir, encoding: 'utf8' }).trim();
-      assert.equal(out, 'clean');
+      assert.equal(out, 'diff vs HEAD~1 (1 changed): clean');
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -373,7 +373,8 @@ describe('graph.mjs --impact and package-root grouping', () => {
       assert.equal(res.transitiveCount, 3);
 
       const leafOut = execFileSync(process.execPath, [GRAPH_BIN, '--impact', 'src/app.ts'], { cwd: dir, encoding: 'utf8' }).trim();
-      assert.equal(leafOut, 'clean');
+      assert.ok(leafOut.includes('src/app.ts (0 direct, 0 2-hop, 0 transitive)'));
+      assert.ok(leafOut.includes('tests (0): none'));
 
       // >8 direct callers shown without truncation by default (up to 20); --all shows >20
       const many = { 'src/hub.ts': 'export const h = 1;\n' };
@@ -429,6 +430,24 @@ describe('graph.mjs --impact and package-root grouping', () => {
       assert.throws(() => execFileSync(process.execPath, [GRAPH_BIN, '--cwd', dir, '--impact', 'src'], { stdio: 'pipe' }));
       assert.throws(() => execFileSync(process.execPath, [GRAPH_BIN, '--cwd', dir, '--impact', 'package.json'], { stdio: 'pipe' }));
       assert.throws(() => execFileSync(process.execPath, [GRAPH_BIN, '--cwd', dir, '--impact', 'build/gen.ts'], { stdio: 'pipe' }));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('includes transitive tests via re-exports in --impact (direct tests first, then transitive)', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'construct-impact-trans-tests-'));
+    try {
+      writeFiles(dir, {
+        'src/leaf.ts': 'export const leaf = 1;\n',
+        'src/barrel.ts': "export { leaf } from './leaf';\n",
+        'src/direct.test.ts': "import { leaf } from './leaf';\nexport const d = leaf;\n",
+        'src/consumer.test.ts': "import { leaf } from './barrel';\nexport const c = leaf;\n",
+      });
+      const [imp] = findImpact(dir, ['src/leaf.ts']);
+      assert.deepEqual(imp.tests, ['src/direct.test.ts', 'src/consumer.test.ts']);
+      const out = execFileSync(process.execPath, [GRAPH_BIN, '--cwd', dir, '--impact', 'src/leaf.ts'], { encoding: 'utf8' }).trim();
+      assert.ok(out.includes('tests (2): src/direct.test.ts, src/consumer.test.ts'));
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
