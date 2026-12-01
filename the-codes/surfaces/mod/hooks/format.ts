@@ -2,7 +2,7 @@ import type { ContinuationKind, RadarJob, RadarStatus } from '../types/index.d.t
 import { REASONS, checksReason, reasonFromText } from './reasons.ts';
 import { ELAPSED_WIDTH, clockCell, durationWords, effectiveStart, elapsed, elapsedCell } from './clock.ts';
 import { fitCell, oneLine, prettyJson, sanitizeText } from './text.ts';
-import { agentsWord, hasTeam, teamCounts, teamPhrase } from './team.ts';
+import { SWARM_WAIT, agentsWord, hasTeam, teamCounts, teamPhrase } from './team.ts';
 
 export { ELAPSED_WIDTH, clockCell, effectiveStart, elapsed, elapsedCell, fitCell, oneLine, prettyJson, sanitizeText };
 
@@ -150,8 +150,6 @@ export function failedChecks(job: RadarJob): string {
   return oneLine(checksReason((job.acceptance?.checks ?? []).filter((c) => !c.ok).map((c) => oneLine(c.name))));
 }
 
-const SWARM_WAIT = /\bswarm_wait\b|^waiting on team$/i;
-
 const IN_TOOL_SHOWN_MS = 60_000;
 
 export function livenessWords(job: RadarJob): string {
@@ -161,6 +159,7 @@ export function livenessWords(job: RadarJob): string {
   switch (l.state) {
     case 'dead': return `process gone${d ? ` ${d}` : ''}`;
     case 'silent': return `no output${d ? ` ${d}` : ''}`;
+    case 'waiting': return l.waitingOn ? `waiting on ${oneLine(l.waitingOn, 40)}${d ? ` ${d}` : ''}` : `waiting on team${d ? ` ${d}` : ''}`;
     case 'in-tool': return l.tool && l.forMs >= IN_TOOL_SHOWN_MS ? `in \`${oneLine(l.tool, 40)}\`${d ? ` ${d}` : ''}` : '';
     default: return '';
   }
@@ -191,7 +190,7 @@ export function jobDetail(job: RadarJob, options: { tools?: boolean } = {}): str
   const swarmWait = counts.working > 0 && (SWARM_WAIT.test(job.liveness?.tool ?? '') || SWARM_WAIT.test(job.activity));
   if (swarmWait) parts.push(`waiting on ${counts.working} of ${counts.total} ${agentsWord(counts.total)}`);
   else if (hasTeam(job.team)) parts.push(teamPhrase(job.team));
-  const quiet = swarmWait && job.liveness?.state === 'in-tool' ? '' : livenessWords(job);
+  const quiet = swarmWait && (job.liveness?.state === 'in-tool' || job.liveness?.state === 'waiting') ? '' : livenessWords(job);
   if (quiet !== '') parts.push(quiet);
   const steers = pendingSteersLabel(job.pendingSteers);
   if (steers !== '') parts.push(steers);

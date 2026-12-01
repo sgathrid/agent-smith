@@ -3123,14 +3123,17 @@ function readRange(file, start, length) {
         closeSync(fd);
     }
 }
-function sizeOf(file) {
+function statFile(file) {
     try {
         const st = statSync(file);
-        return st.isFile() ? st.size : null;
+        return st.isFile() ? { size: st.size, mtimeMs: st.mtimeMs } : null;
     }
     catch {
         return null;
     }
+}
+function sizeOf(file) {
+    return statFile(file)?.size ?? null;
 }
 function sameStart(file, sig) {
     return sig === null || readRange(file, 0, sig.length).equals(sig);
@@ -3157,6 +3160,9 @@ class JsonFiles {
         catch {
             return hit?.value;
         }
+    }
+    mtimeOf(file) {
+        return this.cache.get(file)?.mtimeMs ?? null;
     }
     forget(keep) {
         for (const file of this.cache.keys())
@@ -3228,6 +3234,9 @@ function stripStamps(content) {
     return content.replace(/^(?:(?:Created|Completed) At:[^\n]*\n?)+/, '');
 }
 const BOARD_TOOLS = { swarm_wait: 'waiting for posts', read_board: 'reading the board', post_message: 'posting' };
+const BG_TASK_RE = /Tool is running as a background task with task id:\s*(\S+)/;
+const BG_DESC_RE = /^Task Description:\s*(.+)$/m;
+const BG_DONE_RE = /Task id "([^"]+)" finished with result:/g;
 function postedSeq(content) {
     const m = /"status"\s*:\s*"posted"\s*,\s*"seq"\s*:\s*(\d+)/.exec(content);
     return m ? Number(m[1]) : null;
@@ -3245,6 +3254,7 @@ class MemberAggregate {
     lastReply = null;
     lastReplySequence = null;
     brief = null;
+    bgTasks = new Map();
     parentConv;
     constructor(parentConv) { this.parentConv = parentConv; }
     // agy logs a few steps out of order (a planner step after the input that followed it), so step_index is not a rewrite signal.
@@ -3267,8 +3277,19 @@ class MemberAggregate {
         else {
             if (this.planner)
                 this.planner.onlyResults = false;
+            const content = str(step['content']);
+            if (type === 'SYSTEM_MESSAGE' && content !== null)
+                this.closeBgTasks(content);
             if (this.brief === null)
-                this.brief = this.briefFrom(type, str(step['content']));
+                this.brief = this.briefFrom(type, content);
+        }
+    }
+    closeBgTasks(content) {
+        if (this.bgTasks.size === 0)
+            return;
+        BG_DONE_RE.lastIndex = 0;
+        for (let m = BG_DONE_RE.exec(content); m !== null; m = BG_DONE_RE.exec(content)) {
+            this.bgTasks.delete(m[1]);
         }
     }
     addPlanner(step, index, at) {
@@ -3277,7 +3298,16 @@ class MemberAggregate {
             this.tokensOut = (this.tokensOut ?? 0) + out;
         this.model = str(step['model']) ?? this.model;
         const raw = Array.isArray(step['tool_calls']) ? step['tool_calls'] : [];
-        const calls = raw.filter(isObj).map((c) => ({ name: String(c['name'] ?? ''), input: JSON.stringify(decodeArgs(c['args'])) }));
+        const calls = raw.filter(isObj).map((c) => {
+            const name = String(c['name'] ?? '');
+            const decoded = decodeArgs(c['args']);
+            const killTaskId = name === 'manage_task' && decoded['Action'] === 'kill' && typeof decoded['TaskId'] === 'string'
+                ? decoded['TaskId']
+                : undefined;
+            return killTaskId !== undefined
+                ? { name, input: JSON.stringify(decoded), killTaskId }
+                : { name, input: JSON.stringify(decoded) };
+        });
         this.toolCount += calls.length;
         const content = str(step['content']);
         if (content !== null && content.trim() !== '')
@@ -3297,6 +3327,7 @@ class MemberAggregate {
         const p = this.planner;
         if (!p || p.results.length >= p.calls.length)
             return;
+        const call = p.calls[p.results.length];
         const status = String(step['status'] ?? '');
         const content = stripStamps(String(step['content'] ?? ''));
         const ev = p.tools[p.results.length];
@@ -3304,6 +3335,17 @@ class MemberAggregate {
         ev.stepIndex = index;
         ev.output = cap(content);
         ev.state = status === 'DONE' ? 'done' : status === 'ERROR' ? 'error' : 'active';
+        if (status === 'RUNNING' && call.name !== 'schedule') {
+            const m = BG_TASK_RE.exec(content);
+            if (m) {
+                const desc = BG_DESC_RE.exec(content)?.[1]?.trim();
+                const label = classify(call.name, call.input).label || (desc ? oneLine(desc, 60) : call.name);
+                this.bgTasks.set(m[1], label);
+            }
+        }
+        else if (status === 'DONE' && call.killTaskId !== undefined) {
+            this.bgTasks.delete(call.killTaskId);
+        }
         p.results.push({ status, content });
     }
     /** A sub-agent's brief is the first message its parent sent: `[Message] … sender=<parent> … content=<brief>`. */
@@ -3341,12 +3383,21 @@ class MemberAggregate {
         const reply = withoutFinalReply ? this.lastReplySequence : null;
         return this.events.filter((e) => !(e.kind === 'assistant' && e.sequence === reply)).map((e) => ({ ...e }));
     }
+    hasOpenBgTask() {
+        return this.bgTasks.size > 0;
+    }
+    latestBgTask() {
+        let last = null;
+        for (const label of this.bgTasks.values())
+            last = label;
+        return last;
+    }
     activity() {
         const p = this.planner;
         if (!p)
             return null;
         if (p.calls.length === 0)
-            return 'replied';
+            return this.latestBgTask() ?? 'replied';
         const post = p.calls.findIndex((c) => c.name === 'post_message');
         const seq = post >= 0 && p.results[post] ? postedSeq(p.results[post].content) : null;
         if (seq !== null)
@@ -3433,6 +3484,7 @@ class Transcript {
 }
 class Board {
     head = null;
+    mtimeMs = null;
     lastPosts = new Map();
     briefs = new Map();
     offset = 0;
@@ -3442,6 +3494,7 @@ class Board {
     constructor(file) { this.file = file; }
     reset() {
         this.head = null;
+        this.mtimeMs = null;
         this.lastPosts.clear();
         this.briefs.clear();
         this.offset = 0;
@@ -3458,13 +3511,17 @@ class Board {
         return 0;
     }
     readOnce(budget, coordinator) {
-        const size = sizeOf(this.file);
-        if (size === null)
+        const st = statFile(this.file);
+        if (st === null) {
+            this.mtimeMs = null;
             return this.offset === 0 ? 0 : null;
+        }
+        const { size, mtimeMs } = st;
         if (size < this.offset)
             return null;
         if (!sameStart(this.file, this.sig))
             return null;
+        this.mtimeMs = mtimeMs;
         if (this.sig === null || this.sig.length < REWRITE_SIGNATURE_BYTES)
             this.sig = readRange(this.file, 0, Math.min(size, REWRITE_SIGNATURE_BYTES));
         const n = Math.min(size - this.offset, budget);
@@ -3506,7 +3563,7 @@ class Board {
 }
 /** `gemini-4-neon-high` → `Gemini 4 Neon (High)`. */
 function agyModelLabel(model) {
-    if (model === null || !/^[a-z0-9]+(?:-[a-z0-9]+)+$/.test(model))
+    if (model === null || !/^[a-z0-9]+(?:-[a-z0-9.]+)+$/.test(model))
         return null;
     const words = model.split('-').map((w) => w[0].toUpperCase() + w.slice(1));
     const effort = /^(?:minimal|low|medium|high|xhigh|max)$/i.test(words[words.length - 1]) ? words.pop() : null;
@@ -3526,6 +3583,7 @@ function createAgyTeamReader(options) {
     const subDir = path.join(base, 'subagents');
     const json = new JsonFiles();
     const transcripts = new Map();
+    const wokeAt = new Map();
     let board = null;
     const isDir = (p) => { try {
         return statSync(p).isDirectory();
@@ -3534,7 +3592,8 @@ function createAgyTeamReader(options) {
         return false;
     } };
     function swarmSeats() {
-        const roster = json.readKeepingLastGood(path.join(swarmDir, 'members.json'));
+        const membersFile = path.join(swarmDir, 'members.json');
+        const roster = json.readKeepingLastGood(membersFile);
         if (!isObj(roster) || !isObj(roster['members']))
             return null;
         const seats = [];
@@ -3554,7 +3613,7 @@ function createAgyTeamReader(options) {
                 model, killed: m['killed'] === true, wakeMode: str(m['wake_mode']), order: order++,
             });
         }
-        return { seats, title: str(roster['title']), coordinator };
+        return { seats, title: str(roster['title']), coordinator, membersMtimeMs: json.mtimeOf(membersFile) };
     }
     function subagentSeats() {
         let names;
@@ -3597,18 +3656,23 @@ function createAgyTeamReader(options) {
         const log = t?.log ?? null;
         const hasSteps = log !== null && log.lastType !== '';
         const stopped = hasSteps && !t.partial && log.runStopped();
+        const bgOpen = log !== null && log.hasOpenBgTask();
         if (swarm) {
             if (seat.killed)
                 return 'killed';
+            if (bgOpen || seat.wakeMode === 'working')
+                return 'working';
             if (hasSteps)
                 return stopped ? 'waiting' : 'working';
             return seat.wakeMode === 'mentions' || seat.wakeMode === 'anything' ? 'waiting' : 'working';
         }
         // A sub-agent's final reply is its result; agy marks it KILLED once reaped, which is not a failure.
-        if (stopped && log.finalReply() !== null)
+        if (stopped && log.finalReply() !== null && !bgOpen)
             return 'done';
         if (seat.killed)
             return 'killed';
+        if (bgOpen)
+            return 'working';
         return stopped ? 'waiting' : 'working';
     }
     function poll(nowMs) {
@@ -3620,11 +3684,12 @@ function createAgyTeamReader(options) {
         let seats;
         let title = null;
         let coordinator = null;
+        let membersMtimeMs = null;
         if (swarm) {
             const s = swarmSeats();
             if (s === null)
                 return null;
-            ({ seats, title, coordinator } = s);
+            ({ seats, title, coordinator, membersMtimeMs } = s);
         }
         else {
             seats = subagentSeats();
@@ -3642,6 +3707,10 @@ function createAgyTeamReader(options) {
         for (const c of transcripts.keys())
             if (!live.has(c))
                 transcripts.delete(c);
+        const seatNames = new Set(seats.map((s) => s.name));
+        for (const name of wokeAt.keys())
+            if (!seatNames.has(name))
+                wokeAt.delete(name);
         for (const seat of seats) {
             if (seat.conv === null)
                 continue;
@@ -3652,6 +3721,17 @@ function createAgyTeamReader(options) {
         for (const seat of seats) {
             const t = seat.conv ? transcripts.get(seat.conv) ?? null : null;
             const log = t?.log ?? null;
+            const hasSteps = log !== null && log.lastType !== '';
+            const stopped = hasSteps && !t.partial && log.runStopped();
+            if (swarm && seat.wakeMode === 'working' && !seat.killed) {
+                if (!wokeAt.has(seat.name) && membersMtimeMs !== null && (!hasSteps || stopped)) {
+                    wokeAt.set(seat.name, Math.floor(membersMtimeMs));
+                }
+            }
+            else {
+                wokeAt.delete(seat.name);
+            }
+            const woke = wokeAt.get(seat.name) ?? null;
             const brief = (swarm ? board?.briefs.get(seat.name) : undefined) ?? log?.brief ?? null;
             const post = swarm ? board?.lastPosts.get(seat.name) ?? null : null;
             const taskLine = str(tasks[seat.name]);
@@ -3665,6 +3745,7 @@ function createAgyTeamReader(options) {
                 tokensOut: log?.tokensOut ?? null,
                 startedAt: log?.startedAt ?? null,
                 lastEventAt: log?.lastEventAt ?? null,
+                ...(woke !== null ? { wokeAt: woke } : {}),
                 lastPost: post ? { seq: post.seq, text: firstLine(post.text) } : null,
             });
             const reply = post === null ? log?.finalReply() ?? null : null;
@@ -3675,8 +3756,19 @@ function createAgyTeamReader(options) {
                 truncated: log?.truncated ?? false,
             });
         }
+        const boardUpdatedAt = swarm && board !== null && board.head !== null && board.mtimeMs !== null
+            ? Math.floor(board.mtimeMs)
+            : null;
         return {
-            team: { schema: 1, source: swarm ? 'agy-swarm' : 'agy-subagents', title, boardHead: board?.head ?? null, members, updatedAt: nowMs },
+            team: {
+                schema: 1,
+                source: swarm ? 'agy-swarm' : 'agy-subagents',
+                title,
+                boardHead: board?.head ?? null,
+                boardUpdatedAt,
+                members,
+                updatedAt: nowMs,
+            },
             views,
         };
     }
@@ -6935,11 +7027,61 @@ function createMarker(filePath, body) {
 function hasTeam(team) {
     return team != null && team.members.length > 0;
 }
+function agentsWord(n) {
+    return n === 1 ? 'agent' : 'agents';
+}
+function memberMark(member) {
+    return member.state === 'waiting' && member.lastPost !== null ? 'reported' : member.state;
+}
+const MARK_RANK = { working: 0, failed: 1, stopped: 2, reported: 3, waiting: 4, done: 5, killed: 6 };
+function sortMembers(members) {
+    return [...members].sort((a, b) => MARK_RANK[memberMark(a)] - MARK_RANK[memberMark(b)] ||
+        (b.lastEventAt ?? 0) - (a.lastEventAt ?? 0) ||
+        a.name.localeCompare(b.name));
+}
+const SWARM_WAIT = /\bswarm_wait\b|^waiting on team$/i;
+function newestTeamEventAt(team) {
+    let newest = null;
+    if (typeof team?.boardUpdatedAt === 'number' && Number.isFinite(team.boardUpdatedAt)) {
+        newest = team.boardUpdatedAt;
+    }
+    for (const m of team?.members ?? []) {
+        if (typeof m.lastEventAt === 'number' && Number.isFinite(m.lastEventAt)) {
+            newest = newest === null ? m.lastEventAt : Math.max(newest, m.lastEventAt);
+        }
+        if (typeof m.wokeAt === 'number' && Number.isFinite(m.wokeAt)) {
+            newest = newest === null ? m.wokeAt : Math.max(newest, m.wokeAt);
+        }
+    }
+    return newest;
+}
+function memberModelName(member) {
+    const label = (member.modelLabel ?? '').replace(/\s*\([^)]*\)/g, '').trim();
+    if (label !== '')
+        return label;
+    return (member.model ?? '').trim();
+}
+function waitingOnSummary(team) {
+    const working = (team?.members ?? []).filter((m) => m.state === 'working');
+    if (working.length === 0)
+        return undefined;
+    if (working.length === 1) {
+        const w = working[0];
+        const model = memberModelName(w);
+        return model ? `${w.name} (${model})` : w.name;
+    }
+    const ordered = sortMembers(working);
+    const shown = ordered.slice(0, 2).map((m) => m.name);
+    const extra = ordered.length > 2 ? `, +${ordered.length - 2}` : '';
+    return `${ordered.length} ${agentsWord(ordered.length)} (${shown.join(', ')}${extra})`;
+}
 function stillWorking(member, run) {
     if (member.state !== 'working' || !run.live)
         return false;
     const acted = member.lastEventAt ?? member.startedAt;
-    return !(acted !== null && run.startedAt !== null && acted < run.startedAt);
+    if (acted === null || run.startedAt === null || acted >= run.startedAt)
+        return true;
+    return typeof member.wokeAt === 'number' && Number.isFinite(member.wokeAt) && member.wokeAt >= run.startedAt;
 }
 function settleTeam(team, run) {
     const stops = (m) => m.state === 'working' && !stillWorking(m, run);
@@ -9190,10 +9332,12 @@ function member(v) {
     if (m === null || typeof m.id !== 'string' || m.id === '' || typeof m.name !== 'string' || !MEMBER_STATES.has(String(m.state)))
         return null;
     const post = record(m.lastPost);
+    const wokeAt = epochOrNull(m.wokeAt);
     return { id: m.id, name: m.name, role: typeof m.role === 'string' ? m.role : '',
         model: textOrNull(m.model), modelLabel: textOrNull(m.modelLabel), task: textOrNull(m.task),
         state: m.state, activity: textOrNull(m.activity), toolCount: number(m.toolCount) ?? 0,
         tokensOut: number(m.tokensOut), startedAt: epochOrNull(m.startedAt), lastEventAt: epochOrNull(m.lastEventAt),
+        ...(wokeAt !== null ? { wokeAt } : {}),
         lastPost: post && number(post.seq) !== null && typeof post.text === 'string' ? { seq: number(post.seq), text: post.text } : null };
 }
 /** A `Team` (schema 1) or null; members that are not valid are dropped, an empty team is none. */
@@ -9204,7 +9348,9 @@ function parseTeam(value) {
     const members = t.members.map(member).filter((m) => m !== null);
     if (members.length === 0)
         return null;
-    return { schema: 1, source: t.source, title: textOrNull(t.title), boardHead: number(t.boardHead), members,
+    const boardUpdatedAt = epochOrNull(t.boardUpdatedAt);
+    return { schema: 1, source: t.source, title: textOrNull(t.title), boardHead: number(t.boardHead),
+        ...(boardUpdatedAt !== null ? { boardUpdatedAt } : {}), members,
         updatedAt: epochOrNull(t.updatedAt) ?? 0 };
 }const SMITH_PAYLOAD = {
     provider: 'provider',
@@ -9573,4 +9719,4 @@ function asUsage(v) {
 /** Normalize a raw agent-smith job snapshot. */
 function normalize(raw) {
     return smithNormalizer(raw);
-}export{JobWriter as $,AgentSmithReader as A,writeJsonAtomic as B,writeAtomic as C,DEFAULT_TIMEOUT_MS as D,SCHEMA_VERSION as E,FILES as F,validOwnerPid as G,reportFor as H,cwdFacts as I,normalizeDenials as J,deriveOrphan as K,deriveStatus as L,MODES as M,failureFields as N,writeAcceptance as O,PROVIDERS as P,createMarker as Q,REASONS as R,STAGE_PROMPTS as S,withoutAnswer as T,jobsDir as U,parseWorkerIndex as V,WORKERS_DIR as W,getProvider as X,normalizeContinuationKind as Y,reasonFromText as Z,fileSig as _,MODE_PRESETS as a,effectiveUnrestricted as a0,newJobId$1 as a1,newWorkerId as a2,markAcceptancePending as a3,humanDuration as a4,pipeEvents as a5,checksAbortRequested as a6,verdictBlock as a7,runAcceptance as a8,senderOf as a9,taskTitle as aa,markAcceptanceSuperseded as ab,pickHead as ac,compareTurnPriority as ad,computeStaleReads as ae,SMITH_PAYLOAD as af,isForgeStatus as ag,noticeReason as ah,readJsonSafe as ai,pipelineRecordPath as aj,workerIndexPath as ak,checksReason as al,toolLabel as am,inheritContinuedProviders as b,classify as c,jobDir as d,jobFile as e,readAcceptance as f,cancelPipeline as g,hasTeam as h,isTerminalStatus as i,jobSummary as j,isWorkerIdle as k,findProvider as l,missingPipelineError as m,effectiveDefaultUnrestricted as n,isMode as o,providerNames as p,isTerminalForgeStatus as q,readPipeline as r,startPipeline as s,teamCounts as t,readManifest as u,validateSpec as v,ownerAlive as w,normalize as x,errMessage as y,probeAvailability as z};
+}export{JobWriter as $,AgentSmithReader as A,writeJsonAtomic as B,writeAtomic as C,DEFAULT_TIMEOUT_MS as D,SCHEMA_VERSION as E,FILES as F,validOwnerPid as G,reportFor as H,cwdFacts as I,normalizeDenials as J,deriveOrphan as K,deriveStatus as L,MODES as M,failureFields as N,writeAcceptance as O,PROVIDERS as P,createMarker as Q,REASONS as R,STAGE_PROMPTS as S,withoutAnswer as T,jobsDir as U,parseWorkerIndex as V,WORKERS_DIR as W,getProvider as X,normalizeContinuationKind as Y,reasonFromText as Z,fileSig as _,MODE_PRESETS as a,effectiveUnrestricted as a0,newJobId$1 as a1,newWorkerId as a2,markAcceptancePending as a3,humanDuration as a4,pipeEvents as a5,checksAbortRequested as a6,verdictBlock as a7,runAcceptance as a8,senderOf as a9,taskTitle as aa,markAcceptanceSuperseded as ab,pickHead as ac,compareTurnPriority as ad,computeStaleReads as ae,SMITH_PAYLOAD as af,isForgeStatus as ag,noticeReason as ah,readJsonSafe as ai,pipelineRecordPath as aj,workerIndexPath as ak,newestTeamEventAt as al,toolLabel as am,waitingOnSummary as an,SWARM_WAIT as ao,checksReason as ap,inheritContinuedProviders as b,classify as c,jobDir as d,jobFile as e,readAcceptance as f,cancelPipeline as g,hasTeam as h,isTerminalStatus as i,jobSummary as j,isWorkerIdle as k,findProvider as l,missingPipelineError as m,effectiveDefaultUnrestricted as n,isMode as o,providerNames as p,isTerminalForgeStatus as q,readPipeline as r,startPipeline as s,teamCounts as t,readManifest as u,validateSpec as v,ownerAlive as w,normalize as x,errMessage as y,probeAvailability as z};

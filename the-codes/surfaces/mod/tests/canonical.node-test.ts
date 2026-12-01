@@ -252,7 +252,7 @@ const teamMember = (id: string, state: string, lastEventAt: number) => ({ id, na
   task: null, state, activity: null, toolCount: 2, tokensOut: null, startedAt: null, lastEventAt, lastPost: null });
 const teamFile = (members: unknown[]) => JSON.stringify({ schema: 1, source: 'agy-swarm', title: 'swarm', boardHead: 4, members, updatedAt: now });
 
-test('canonical reads team.json into the job; a working member keeps a quiet coordinator active', async () => {
+test('canonical reads team.json into the job; team activity keeps a quiet coordinator active and swarm_wait reads waiting', async () => {
   const quiet = { ...manifest, startedAt: new Date(now - 60 * 60_000).toISOString(), updatedAt: new Date(now - 40 * 60_000).toISOString() };
   const files = {
     [`${base}/job.json`]: JSON.stringify(quiet),
@@ -262,9 +262,44 @@ test('canonical reads team.json into the job; a working member keeps a quiet coo
   const job = (await readForgeJobs(memoryFs(files), '/repo', now))[0]!;
   assert.deepEqual(job.team?.members.map(m => m.id), ['a', 'b'], 'an invalid member is dropped');
   assert.equal(job.liveness?.state, 'active');
-  assert.equal(job.liveness?.silentForMs, 30_000, 'from the newest working member, not a waiting one');
+  assert.equal(job.liveness?.silentForMs, 1_000, 'counts the newest member event across all states');
   assert.equal(job.status, 'running');
   assert.equal(job.lastEventAt, Date.parse(quiet.updatedAt), "members' times are not the worker's own");
+
+  const waitingFiles = {
+    [`${base}/job.json`]: JSON.stringify(quiet),
+    [`${base}/progress.json`]: JSON.stringify({
+      lastEventAt: quiet.updatedAt, lastAliveAt: new Date(now - 5_000).toISOString(),
+      lastActivity: { stepIndex: 3, tool: 'swarm_wait', input: '{"since":1}', status: 'done' },
+    }),
+    [`${base}/team.json`]: JSON.stringify({
+      schema: 1, source: 'agy-swarm', title: 'swarm', boardHead: 4, boardUpdatedAt: now - 18 * 60_000,
+      members: [{ ...teamMember('reviewer', 'working', now - 18 * 60_000), model: 'gemini-4-carbon-high', modelLabel: 'Gemini 4 Carbon (High)' }],
+      updatedAt: now,
+    }),
+  };
+  const waitingJob = (await readForgeJobs(memoryFs(waitingFiles), '/repo', now))[0]!;
+  assert.equal(waitingJob.team?.boardUpdatedAt, now - 18 * 60_000);
+  assert.equal(waitingJob.liveness?.state, 'waiting');
+  assert.equal(waitingJob.liveness?.waitingOn, 'reviewer (Gemini 4 Carbon)');
+  assert.equal(waitingJob.status, 'running', 'waiting on a working team is running, not attention');
+  assert.equal('wokeAt' in waitingJob.team!.members[0]!, false, 'wokeAt is omitted when absent');
+
+  const wokeFiles = {
+    [`${base}/job.json`]: JSON.stringify(quiet),
+    [`${base}/progress.json`]: JSON.stringify({ lastEventAt: quiet.updatedAt, lastAliveAt: new Date(now - 5_000).toISOString() }),
+    [`${base}/team.json`]: JSON.stringify({
+      schema: 1, source: 'agy-swarm', title: 'swarm', boardHead: 4,
+      members: [
+        { ...teamMember('a', 'working', now - 30 * 60_000), wokeAt: now - 2_000 },
+        { ...teamMember('b', 'waiting', now - 30 * 60_000), wokeAt: null },
+      ],
+      updatedAt: now,
+    }),
+  };
+  const wokeJob = (await readForgeJobs(memoryFs(wokeFiles), '/repo', now))[0]!;
+  assert.equal(wokeJob.team?.members[0]?.wokeAt, now - 2_000);
+  assert.equal('wokeAt' in wokeJob.team!.members[1]!, false, 'wokeAt is omitted when null');
 });
 
 test('canonical settles the team: working reads stopped once the run ended or for a member idle since the turn began', async () => {

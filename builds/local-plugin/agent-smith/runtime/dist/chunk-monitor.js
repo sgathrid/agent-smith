@@ -1,4 +1,4 @@
-import path from'node:path';import {fileURLToPath}from'node:url';import {ah as noticeReason,ai as readJsonSafe,aj as pipelineRecordPath,A as AgentSmithReader,x as normalize,f as readAcceptance,Y as normalizeContinuationKind,q as isTerminalForgeStatus,j as jobSummary,W as WORKERS_DIR,k as isWorkerIdle,U as jobsDir,d as jobDir,ac as pickHead,ak as workerIndexPath,V as parseWorkerIndex}from'./chunk-normalize.js';import {a as claudeText,d as droppedMessageQuote,b as pipelineOutcome,A as ACCEPTANCE_HOLD_MS,l as livenessOf,w as waitForChange}from'./chunk-stale.js';function pushKindFor(job) {
+import path from'node:path';import {fileURLToPath}from'node:url';import {ah as noticeReason,ai as readJsonSafe,aj as pipelineRecordPath,A as AgentSmithReader,x as normalize,f as readAcceptance,Y as normalizeContinuationKind,q as isTerminalForgeStatus,j as jobSummary,W as WORKERS_DIR,k as isWorkerIdle,U as jobsDir,d as jobDir,ac as pickHead,ak as workerIndexPath,V as parseWorkerIndex}from'./chunk-normalize.js';import {a as claudeText,d as droppedMessageQuote,b as pipelineOutcome,A as ACCEPTANCE_HOLD_MS,l as livenessOf,w as waitForChange}from'./chunk-notice.js';function pushKindFor(job) {
     switch (job.status) {
         case 'succeeded':
             return 'finished';
@@ -53,7 +53,7 @@ function toNotice(job, kind, now) {
     const span = dead
         ? (job.liveness?.since == null ? NaN : now - job.liveness.since)
         : kind === 'attention'
-            ? (job.lastEventAt === null ? NaN : now - Date.parse(job.lastEventAt))
+            ? (job.liveness ? job.liveness.silentForMs : job.lastEventAt === null ? NaN : now - Date.parse(job.lastEventAt))
             : typeof job.durationMs === 'number' && Number.isFinite(job.durationMs)
                 ? job.durationMs
                 : (start && job.finishedAt ? Date.parse(job.finishedAt) - Date.parse(start) : NaN);

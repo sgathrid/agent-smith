@@ -1,4 +1,4 @@
-import {watch}from'node:fs';import {Z as reasonFromText,al as checksReason,am as toolLabel}from'./chunk-normalize.js';/**
+import {watch}from'node:fs';import {al as newestTeamEventAt,am as toolLabel,an as waitingOnSummary,ao as SWARM_WAIT,Z as reasonFromText,ap as checksReason}from'./chunk-normalize.js';/**
  * forge/watch.ts — wake when a job's files change, instead of re-reading them on a timer.
  *
  * A worker runs in another process (the detached supervisor) and reports only through
@@ -77,6 +77,45 @@ function waitForChange(dir, timeoutMs, opts = {}) {
     return `${Math.floor(m / 60)}h${String(m % 60).padStart(2, '0')}m`;
 }function isTerminal(status) {
     return status === 'succeeded' || status === 'failed' || status === 'canceled';
+}const STALL_GRACE_MS = 15 * 60 * 1000;
+const ALIVE_GRACE_MS = 2 * 60_000;
+const LIVENESS_STATES = ['active', 'in-tool', 'waiting', 'silent', 'dead'];
+function epoch(v) {
+    if (typeof v === 'number')
+        return Number.isFinite(v) ? v : null;
+    if (typeof v !== 'string' || v === '')
+        return null;
+    const t = Date.parse(v);
+    return Number.isFinite(t) ? t : null;
+}
+function livenessOf(i) {
+    if (i.status !== 'running' && i.status !== 'attention')
+        return null;
+    const times = [epoch(i.lastEventAt), epoch(i.updatedAt), newestTeamEventAt(i.team)].filter((t) => t !== null);
+    const lastSeen = times.length > 0 ? Math.max(...times) : null;
+    const silentForMs = lastSeen === null ? 0 : Math.max(0, i.now - lastSeen);
+    const alive = epoch(i.lastAliveAt);
+    const a = i.lastActivity;
+    const open = a != null && a.status === 'active' && typeof a.tool === 'string' && a.tool !== '';
+    const tool = open ? toolLabel(a.tool, typeof a.input === 'string' ? a.input : null) : undefined;
+    const withTool = tool === undefined ? {} : { tool };
+    const waitingOn = waitingOnSummary(i.team);
+    const isSwarmWait = a != null && typeof a.tool === 'string' && SWARM_WAIT.test(a.tool);
+    const waitingOnTeam = isSwarmWait && waitingOn !== undefined;
+    const withWaiting = waitingOn === undefined ? {} : { waitingOn };
+    if (alive !== null && i.now - alive > ALIVE_GRACE_MS)
+        return { state: 'dead', silentForMs, since: alive, forMs: i.now - alive, ...withTool };
+    if (lastSeen === null)
+        return { state: 'silent', silentForMs, since: null, forMs: silentForMs, ...withTool };
+    if (alive === null && silentForMs > STALL_GRACE_MS)
+        return { state: 'silent', silentForMs, since: lastSeen, forMs: silentForMs, ...withTool };
+    if (waitingOnTeam)
+        return { state: 'waiting', silentForMs, since: lastSeen, forMs: silentForMs, ...withWaiting };
+    if (open)
+        return { state: 'in-tool', silentForMs, since: lastSeen, forMs: silentForMs, ...withTool };
+    if (silentForMs > STALL_GRACE_MS)
+        return { state: 'silent', silentForMs, since: lastSeen, forMs: silentForMs };
+    return { state: 'active', silentForMs, since: lastSeen, forMs: silentForMs };
 }const ACCEPTANCE_HOLD_MS = 5 * 60_000;
 const GLYPH = { finished: '✓', failed: '✗', cancelled: '■', attention: '!' };
 function compactExcerpt(value, max) {
@@ -110,7 +149,8 @@ function headline(job) {
     const reason = job.reason ? compactExcerpt(job.reason, 160) : '';
     const bad = rejected(job);
     const awaiting = job.kind === 'finished' && !job.run && !bad && job.checksRunning !== undefined;
-    const glyph = bad ? GLYPH.failed : awaiting ? '…' : GLYPH[job.kind];
+    const waiting = job.kind === 'attention' && job.liveness?.state === 'waiting';
+    const glyph = bad ? GLYPH.failed : (awaiting || waiting) ? '…' : GLYPH[job.kind];
     const parts = [`${glyph} ${who(job)}`];
     switch (job.kind) {
         case 'finished':
@@ -137,6 +177,11 @@ function headline(job) {
         case 'attention':
             if (job.liveness?.state === 'dead')
                 parts.push(`process gone${d ? ` ${d}` : ''}`);
+            else if (waiting) {
+                parts.push(job.liveness?.waitingOn ? `waiting on ${job.liveness.waitingOn}` : 'waiting on team');
+                if (d)
+                    parts.push(d);
+            }
             else
                 parts.push(`no output${d ? ` for ${d}` : ''}${job.liveness?.tool ? ` (in \`${job.liveness.tool}\`)` : ''}`);
             break;
@@ -168,7 +213,8 @@ function claudeText(jobs) {
         const counts = new Map();
         for (const job of jobs) {
             const label = rejected(job) ? 'failed' : job.checksRunning !== undefined && job.kind === 'finished' && !job.run ? 'exited'
-                : job.kind === 'attention' && job.liveness?.state === 'dead' ? 'process gone' : STATE[job.kind];
+                : job.kind === 'attention' && job.liveness?.state === 'dead' ? 'process gone'
+                    : job.kind === 'attention' && job.liveness?.state === 'waiting' ? 'waiting on team' : STATE[job.kind];
             counts.set(label, (counts.get(label) ?? 0) + 1);
         }
         lines.push(`Agent Smith · ${jobs.length} jobs: ${[...shown(counts)].map(([k, n]) => `${n} ${k}`).join(', ')}`);
@@ -186,7 +232,7 @@ function claudeText(jobs) {
     return lines.join('\n');
 }
 function shown(counts) {
-    return ['done', 'exited', 'failed', 'canceled', 'no output', 'process gone'].flatMap((k) => (counts.has(k) ? [[k, counts.get(k)]] : []));
+    return ['done', 'exited', 'failed', 'canceled', 'waiting on team', 'no output', 'process gone'].flatMap((k) => (counts.has(k) ? [[k, counts.get(k)]] : []));
 }
 const STATE = {
     finished: 'done', failed: 'failed', cancelled: 'canceled', attention: 'no output',
@@ -315,45 +361,4 @@ function stageReason(s) {
     }
     const f = isObj(s.failure) ? s.failure : null;
     return reasonFromText(typeof f?.['message'] === 'string' ? f['message'] : typeof f?.['code'] === 'string' ? f['code'] : null);
-}const STALL_GRACE_MS = 15 * 60 * 1000;
-const ALIVE_GRACE_MS = 2 * 60_000;
-const LIVENESS_STATES = ['active', 'in-tool', 'waiting', 'silent', 'dead'];
-function newestWorkingMemberEventAt(team) {
-    let newest = null;
-    for (const m of team?.members ?? []) {
-        if (m.state === 'working' && typeof m.lastEventAt === 'number' && Number.isFinite(m.lastEventAt))
-            newest = Math.max(newest ?? m.lastEventAt, m.lastEventAt);
-    }
-    return newest;
-}
-function epoch(v) {
-    if (typeof v === 'number')
-        return Number.isFinite(v) ? v : null;
-    if (typeof v !== 'string' || v === '')
-        return null;
-    const t = Date.parse(v);
-    return Number.isFinite(t) ? t : null;
-}
-function livenessOf(i) {
-    if (i.status !== 'running' && i.status !== 'attention')
-        return null;
-    const times = [epoch(i.lastEventAt), epoch(i.updatedAt), newestWorkingMemberEventAt(i.team)].filter((t) => t !== null);
-    const lastSeen = times.length > 0 ? Math.max(...times) : null;
-    const silentForMs = lastSeen === null ? 0 : Math.max(0, i.now - lastSeen);
-    const alive = epoch(i.lastAliveAt);
-    const a = i.lastActivity;
-    const open = a != null && a.status === 'active' && typeof a.tool === 'string' && a.tool !== '';
-    const tool = open ? toolLabel(a.tool, typeof a.input === 'string' ? a.input : null) : undefined;
-    const withTool = tool === undefined ? {} : { tool };
-    if (alive !== null && i.now - alive > ALIVE_GRACE_MS)
-        return { state: 'dead', silentForMs, since: alive, forMs: i.now - alive, ...withTool };
-    if (lastSeen === null)
-        return { state: 'silent', silentForMs, since: null, forMs: silentForMs, ...withTool };
-    if (alive === null && silentForMs > STALL_GRACE_MS)
-        return { state: 'silent', silentForMs, since: lastSeen, forMs: silentForMs, ...withTool };
-    if (open)
-        return { state: 'in-tool', silentForMs, since: lastSeen, forMs: silentForMs, ...withTool };
-    if (silentForMs > STALL_GRACE_MS)
-        return { state: 'silent', silentForMs, since: lastSeen, forMs: silentForMs };
-    return { state: 'active', silentForMs, since: lastSeen, forMs: silentForMs };
 }export{ACCEPTANCE_HOLD_MS as A,LIVENESS_STATES as L,claudeText as a,pipelineOutcome as b,claimMarkerPath as c,droppedMessageQuote as d,livenessOf as l,parseLaunches as p,unwrapResponse as u,waitForChange as w};

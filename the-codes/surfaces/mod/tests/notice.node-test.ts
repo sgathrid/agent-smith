@@ -112,6 +112,40 @@ test('noticeFromRadar: silent counts from the last event, dead from the last hea
   const dead = noticeFromRadar(row({ id: 'd', status: 'attention', lastEventAt: NOW - 60_000,
     liveness: { state: 'dead', silentForMs: 60_000, since: NOW - 3 * 60_000 } }), 'attention', NOW);
   assert.equal(headline(dead), '! job d · process gone 3m');
+  const waiting = noticeFromRadar(row({ id: 'w', name: 'engine-num-swarm', provider: 'agy', role: 'implement', status: 'running', lastEventAt: NOW - 18 * 60_000,
+    liveness: { state: 'waiting', silentForMs: 18 * 60_000, since: NOW - 18 * 60_000, waitingOn: 'reviewer (Gemini 4 Carbon)' } }), 'attention', NOW);
+  assert.equal(headline(waiting), '… engine-num-swarm (agy implement) · waiting on reviewer (Gemini 4 Carbon) · 18m');
+});
+
+test('due: waiting on team announces once past stall grace without blocking later silent or dead escalation', () => {
+  const owned: Owned[] = claim([], { kind: 'job', id: 'j1', workerId: 'w1', repo: '/r', timeoutMs: null }, NOW);
+  const freshWait = row({
+    id: 'j1', workerId: 'w1', name: 'engine-num-swarm', provider: 'agy', role: 'implement', status: 'running',
+    liveness: { state: 'waiting', silentForMs: 5 * 60_000, since: NOW - 5 * 60_000, waitingOn: 'reviewer (Gemini 4 Carbon)' },
+  });
+  const r0 = due(owned, [freshWait], new Map(), NOW);
+  assert.equal(r0.notices.length, 0, 'under stall grace: no waiting notice');
+
+  const longWait = row({
+    ...freshWait,
+    liveness: { state: 'waiting', silentForMs: 18 * 60_000, since: NOW - 18 * 60_000, waitingOn: 'reviewer (Gemini 4 Carbon)' },
+  });
+  const r1 = due(r0.owned, [longWait], new Map(), NOW);
+  assert.equal(r1.notices.length, 1);
+  assert.equal(headline(r1.notices[0]!), '… engine-num-swarm (agy implement) · waiting on reviewer (Gemini 4 Carbon) · 18m');
+  assert.equal(r1.owned[0]?.saidWaiting, true);
+  assert.equal(r1.owned[0]?.saidAttention, undefined);
+
+  const r2 = due(r1.owned, [longWait], new Map(), NOW + 60_000);
+  assert.equal(r2.notices.length, 0, 'waiting notice does not double-fire');
+
+  const stalled = row({
+    ...freshWait, status: 'attention',
+    liveness: { state: 'silent', silentForMs: 25 * 60_000, since: NOW - 25 * 60_000 },
+  });
+  const r3 = due(r2.owned, [stalled], new Map(), NOW + 7 * 60_000);
+  assert.equal(r3.notices.length, 1, 'still escalates to silent if team stops working');
+  assert.equal(headline(r3.notices[0]!), '! engine-num-swarm (agy implement) · no output for 25m');
 });
 
 test('rejected checks are a failure, not done: glyph x and the failed check names', () => {

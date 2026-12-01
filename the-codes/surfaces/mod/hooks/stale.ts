@@ -1,5 +1,6 @@
 import type { Team } from '../types/index.d.ts';
 import { toolLabel } from './progress.ts';
+import { SWARM_WAIT, newestTeamEventAt, waitingOnSummary } from './team.ts';
 
 export const STALL_GRACE_MS = 15 * 60 * 1000;
 
@@ -16,6 +17,7 @@ export interface Liveness {
   readonly since: number | null;
   readonly forMs: number;
   readonly tool?: string;
+  readonly waitingOn?: string;
 }
 
 type Instant = string | number | null | undefined;
@@ -30,13 +32,7 @@ export interface LivenessInput {
   readonly now: number;
 }
 
-export function newestWorkingMemberEventAt(team: Team | null | undefined): number | null {
-  let newest: number | null = null;
-  for (const m of team?.members ?? []) {
-    if (m.state === 'working' && typeof m.lastEventAt === 'number' && Number.isFinite(m.lastEventAt)) newest = Math.max(newest ?? m.lastEventAt, m.lastEventAt);
-  }
-  return newest;
-}
+export { newestTeamEventAt };
 
 function epoch(v: Instant): number | null {
   if (typeof v === 'number') return Number.isFinite(v) ? v : null;
@@ -47,7 +43,7 @@ function epoch(v: Instant): number | null {
 
 export function livenessOf(i: LivenessInput): Liveness | null {
   if (i.status !== 'running' && i.status !== 'attention') return null;
-  const times = [epoch(i.lastEventAt), epoch(i.updatedAt), newestWorkingMemberEventAt(i.team)].filter((t): t is number => t !== null);
+  const times = [epoch(i.lastEventAt), epoch(i.updatedAt), newestTeamEventAt(i.team)].filter((t): t is number => t !== null);
   const lastSeen = times.length > 0 ? Math.max(...times) : null;
   const silentForMs = lastSeen === null ? 0 : Math.max(0, i.now - lastSeen);
   const alive = epoch(i.lastAliveAt);
@@ -55,10 +51,15 @@ export function livenessOf(i: LivenessInput): Liveness | null {
   const open = a != null && a.status === 'active' && typeof a.tool === 'string' && a.tool !== '';
   const tool = open ? toolLabel(a.tool as string, typeof a.input === 'string' ? a.input : null) : undefined;
   const withTool = tool === undefined ? {} : { tool };
+  const waitingOn = waitingOnSummary(i.team);
+  const isSwarmWait = a != null && typeof a.tool === 'string' && SWARM_WAIT.test(a.tool);
+  const waitingOnTeam = isSwarmWait && waitingOn !== undefined;
+  const withWaiting = waitingOn === undefined ? {} : { waitingOn };
 
   if (alive !== null && i.now - alive > ALIVE_GRACE_MS) return { state: 'dead', silentForMs, since: alive, forMs: i.now - alive, ...withTool };
   if (lastSeen === null) return { state: 'silent', silentForMs, since: null, forMs: silentForMs, ...withTool };
   if (alive === null && silentForMs > STALL_GRACE_MS) return { state: 'silent', silentForMs, since: lastSeen, forMs: silentForMs, ...withTool };
+  if (waitingOnTeam) return { state: 'waiting', silentForMs, since: lastSeen, forMs: silentForMs, ...withWaiting };
   if (open) return { state: 'in-tool', silentForMs, since: lastSeen, forMs: silentForMs, ...withTool };
   if (silentForMs > STALL_GRACE_MS) return { state: 'silent', silentForMs, since: lastSeen, forMs: silentForMs };
   return { state: 'active', silentForMs, since: lastSeen, forMs: silentForMs };
