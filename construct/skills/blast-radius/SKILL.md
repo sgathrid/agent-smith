@@ -26,7 +26,7 @@ Follow what a symbol search misses:
 - data that crosses a boundary: an API response, a database column, a file or wire format, a config key, another language reading the same bytes;
 - feature flags, environment-specific paths, and code several hops downstream.
 
-A code index or call-graph tool, if one exists, speeds up the obvious part. For a fast optional microscope on new import cycles, new cross-module edges, and high fan-in hubs touched by the diff, you can run `node "${CLAUDE_PLUGIN_ROOT}/scripts/graph.mjs" --diff [base]` (or `--impact <file>` before editing to see direct, 2-hop, and transitive dependents plus the `tests` line listing which tests to run). None of these will find the rest.
+A code index or call-graph tool, if one exists, speeds up the obvious part. `${CLAUDE_PLUGIN_ROOT}/skills/graph/SKILL.md` has a fast one for import cycles, cross-module edges, dependents and covering tests. None of these will find the rest.
 
 ## Weigh each risk
 

@@ -3,8 +3,6 @@ import { durationWords } from './clock.ts';
 import { isTerminal } from './format.ts';
 import { isWorkerIdle, pickHead, type ContinuationKind, type TurnLike } from './turns.ts';
 
-export { durationWords };
-
 export type NoticeContinuationKind = ContinuationKind;
 
 export interface NoticeRow {

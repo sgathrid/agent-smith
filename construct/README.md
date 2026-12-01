@@ -2,7 +2,7 @@
 
 *Construct as in the Matrix's Construct, not the building site. It's the white loading program where Tank uploads kung fu into Neo's head in ten seconds. This one loads engineering habits into your coding agent.*
 
-Construct is a set of skills for working on real code: understanding it, designing changes, reviewing them, writing about them, fixing bugs and proving the fix. It works in any repository and any language, and it never runs on its own. Nothing happens until you type a command.
+Construct is a set of skills for working on real code: understanding it, designing changes, reviewing them, writing about them, fixing bugs and proving the fix. It works in any repository and any language, and it never runs on its own. Nothing happens until you type a command, with one exception: your agent may open `graph`, a read-only look at the import graph, when it is about to edit shared code.
 
 > Tank, load the debug program.
 
@@ -22,6 +22,7 @@ Not sure which one fits? Type `/construct:load` with your task and it picks one 
 | `architect` | settle the shape (usage, types, modules) before writing code |
 | `arena` | run several independent attempts and keep the best parts of each |
 | `encode` | selectively turn a recurring failure mode into a cheap mechanical check |
+| `graph` | see what depends on a file, which tests cover it, and whether a helper already exists |
 | `interrogate` | have fresh reviewers, ideally on other models, try to break a change |
 | `preflight` | run a risk-scaled pre-ship pass over a branch before review or merge |
 | `no-comments` | strip pointless comments and turn real constraints into checks |
@@ -36,9 +37,9 @@ Not sure which one fits? Type `/construct:load` with your task and it picks one 
 
 ## How it behaves
 
-- **You start everything.** Skills are user-invoked only. After `/construct:redpill`, your agent may open any skill for the rest of that session when a task calls for it, says which one first, and does small tasks directly. A running skill may tell your agent to read another one (`no-comments` leans on `how` and `architect`), but nothing starts by itself.
+- **You start everything.** Skills are user-invoked only, except `graph`, which your agent may open by itself; it reads imports and changes nothing. After `/construct:redpill`, your agent may open any skill for the rest of that session when a task calls for it, says which one first, and does small tasks directly. A running skill may tell your agent to read another one (`no-comments` leans on `how` and `architect`), but nothing starts by itself.
 - **Effort fits the job.** A small question gets a direct answer. Helpers, and helpers on other model families, only come in when the stakes justify the cost.
-- **It brings no tools of its own.** Skills describe what they need ("a reviewer on a different model, if one is available") and your agent uses whatever you have. With [agent-smith](../README.md) installed, that includes Codex, OpenCode, agy and Kimi workers. Without it, everything still works.
+- **It brings one small tool.** `scripts/graph.mjs` is a single file with no dependencies, no index and no background process. For everything else, skills describe what they need ("a reviewer on a different model, if one is available") and your agent uses whatever you have. With [agent-smith](../README.md) installed, that includes Codex, OpenCode, agy and Kimi workers. Without it, everything still works.
 - **Reports are claims.** Whatever a helper says gets checked against the code before it reaches you.
 
 ## Install
@@ -67,6 +68,6 @@ Skills load only when you call them. [`stance.md`](stance.md) holds the handful 
 
 ## Changing Construct
 
-Run `node construct/scripts/check.mjs` before you commit. It fails on dangling references, oversize skills, missing frontmatter, em dashes, and any skill that names a specific tool or model. Raise the version in `.claude-plugin/plugin.json` with every change, or installed copies never update.
+Run `node construct/scripts/check.mjs` before you commit. It fails on dangling references, oversize skills, missing frontmatter, em dashes, any skill that names a specific tool or model, and any skill other than `graph` that the agent could open unprompted. Raise the version in `.claude-plugin/plugin.json` with every change, or installed copies never update.
 
 Construct distills ideas from [P-Stack](https://github.com/cursor/plugins/tree/main/pstack) and the [Cursor team kit](https://github.com/cursor/plugins/tree/main/cursor-team-kit), both MIT licensed. See [NOTICE](NOTICE).

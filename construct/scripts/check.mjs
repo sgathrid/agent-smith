@@ -28,6 +28,7 @@ const BANNED = ['cursor', 'renyi', 'pstack', 'p-stack', 'poteto', 'agent-smith',
   'opus', 'sonnet', 'haiku', 'gpt', 'grok', 'gemini', 'gitnexus', 'slack', 'notion', 'jira', 'datadog', 'sentry', 'databricks'];
 const bannedRe = new RegExp(`\\b(${BANNED.join('|')})\\b`, 'i');
 const EM_DASH = '\u{2014}';
+const MODEL_INVOCABLE = new Set(['graph']);
 
 for (const file of files) {
   const text = readFileSync(file, 'utf8');
@@ -55,7 +56,9 @@ for (const file of files) {
     if (!fm) { fail(file, 'missing frontmatter'); continue; }
     if (!new RegExp(`^name: ${dir}$`, 'm').test(fm[1])) fail(file, `frontmatter name must be "${dir}"`);
     if (!/^description: \S/m.test(fm[1])) fail(file, 'missing description');
-    if (!/^disable-model-invocation: true$/m.test(fm[1])) fail(file, 'must set disable-model-invocation: true');
+    const userOnly = /^disable-model-invocation: true$/m.test(fm[1]);
+    if (MODEL_INVOCABLE.has(dir) && userOnly) fail(file, 'is listed as model-invocable but sets disable-model-invocation: true');
+    if (!MODEL_INVOCABLE.has(dir) && !userOnly) fail(file, 'must set disable-model-invocation: true');
   }
 }
 
