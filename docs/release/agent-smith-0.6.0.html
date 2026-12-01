@@ -66,7 +66,7 @@
   <section class="right">
     <svg id="cone" width="668" height="470" viewBox="0 0 668 470" xmlns="http://www.w3.org/2000/svg"></svg>
     <div class="cmd"><span class="p">$</span> <span class="w">graph --impact hooks/clock.ts</span>
-  1 direct · 9 2-hop · 33 transitive · <span class="p">tests (46), nearest first</span></div>
+  2 direct · 12 2-hop · 33 transitive · <span class="p">tests (46), nearest first</span></div>
   </section>
 
 <script>
@@ -83,9 +83,9 @@
   const column = (x, count, span) => Array.from({ length: count }, (_, i) => ({ x, y: count === 1 ? MID : MID - span / 2 + (span * i) / (count - 1) }));
   const layers = [
     { label: 'target', nodes: column(34, 1, 0) },
-    { label: 'direct 1', nodes: column(170, 1, 0) },
-    { label: '2-hop 9', nodes: column(322, 9, 250) },
-    { label: 'transitive 33', nodes: column(474, 23, 366) },
+    { label: 'direct 2', nodes: column(170, 2, 96) },
+    { label: '2-hop 12', nodes: column(322, 12, 286) },
+    { label: 'transitive 33', nodes: column(474, 19, 366) },
     { label: 'tests 46', nodes: column(626, 46, 420) },
   ];
   const curve = (a, b) => {
@@ -118,7 +118,8 @@
     el('text', { x, y: 14, 'text-anchor': x < 60 ? 'start' : x > 600 ? 'end' : 'middle', 'font-size': 11.5, 'letter-spacing': 1.4, fill: tests ? '#4dffa0' : '#7d8a82' }, layer.label.toUpperCase());
   }
   el('text', { x: 20, y: MID + 46, 'font-size': 13, fill: '#eef2ee' }, 'clock.ts');
-  el('text', { x: 170, y: MID + 30, 'text-anchor': 'middle', 'font-size': 13, fill: '#eef2ee' }, 'format.ts');
+  el('text', { x: 170, y: MID - 48 - 16, 'text-anchor': 'middle', 'font-size': 13, fill: '#eef2ee' }, 'format.ts');
+  el('text', { x: 170, y: MID + 48 + 26, 'text-anchor': 'middle', 'font-size': 13, fill: '#eef2ee' }, 'notice.ts');
 </script>
 </body>
 </html>
