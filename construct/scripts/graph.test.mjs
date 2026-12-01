@@ -998,4 +998,91 @@ describe('non-import seams: contracts, git co-change, and env/data-file boundari
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('handles Rust "user"/lifetimes, JS backtick-in-quotes/regexes, Python # in strings/comments, CARGO_* exclusion, boundary tests, and diff config edge cases', () => {
+    const dir = makeTempRepo({
+      'crates/a/Cargo.toml': '[package]\nname = "a"\nversion = "0.1.0"\n',
+      'crates/a/src/notice.rs': [
+        'const LABEL: &str = "user";',
+        'const VER: &str = env!("CARGO_PKG_VERSION");',
+        '// LINT.IfChange',
+        'const FILE: &str = "update-check.json";',
+        '// LINT.ThenChange(crates/a/src/peer.rs)',
+        'pub fn f<\'a>(x: &\'a str) -> &\'a str { x } // @seam rs-seam',
+      ].join('\n') + '\n',
+      'crates/a/src/peer.rs': 'pub const VER: &str = env!("CARGO_PKG_VERSION");\n',
+      'crates/a/tests/e2e.rs': '// @seam rs-seam\nconst F: &str = "update-check.json";\n',
+      'src/js_edge.ts': [
+        "const tick = '`';",
+        "const re = /'/;",
+        '// @seam js-edge',
+        'export const v = process.env.JS_EDGE_VAR;',
+      ].join('\n') + '\n',
+      'src/py_edge.py': [
+        '# comment with """triple"""',
+        '# @seam py-edge',
+        'url = "http://h/#top"; f = "cache.db"',
+      ].join('\n') + '\n',
+      'my dir/space file.ts': [
+        '// LINT.IfChange',
+        'export const A = 1;',
+        '// LINT.ThenChange(crates/a/src/peer.rs)',
+        'export const B = 1;',
+      ].join('\n') + '\n',
+      'sub/owner.ts': '// LINT.IfChange\nexport const X = 1;\n// LINT.ThenChange(twin.ts)\n',
+      'sub/twin.ts': 'export const T = 1;\n',
+    });
+    try {
+      // Scanner correctness across Rust, JS, Python + CARGO_PKG_VERSION filtered out
+      const [rsImp] = findImpact(dir, ['crates/a/src/notice.rs']);
+      assert.deepEqual(rsImp.sharedBoundaries, []);
+      assert.deepEqual(rsImp.boundaryTests, [{ file: 'crates/a/tests/e2e.rs', tokens: ['file:update-check.json'] }]);
+      assert.ok(rsImp.contracts.some((c) => c.file === 'crates/a/tests/e2e.rs' && c.via === '@seam rs-seam'));
+      assert.ok(rsImp.contracts.some((c) => c.file === 'crates/a/src/peer.rs' && c.via === 'LINT.ThenChange'));
+
+      assert.deepEqual(extractContracts('src/js_edge.ts', readFileSync(join(dir, 'src/js_edge.ts'), 'utf8')).seams, ['js-edge']);
+      assert.deepEqual(extractContracts('src/py_edge.py', readFileSync(join(dir, 'src/py_edge.py'), 'utf8')).seams, ['py-edge']);
+      assert.deepEqual([...extractBoundaryTokens('src/py_edge.py', readFileSync(join(dir, 'src/py_edge.py'), 'utf8'))], ['file:cache.db']);
+
+      // User git config (mnemonicPrefix, color.ui=always) + spaces in path + mode-only chmod must NOT false-alarm
+      execFileSync('git', ['config', 'diff.mnemonicPrefix', 'true'], { cwd: dir });
+      execFileSync('git', ['config', 'color.ui', 'always'], { cwd: dir });
+      writeFiles(dir, {
+        'my dir/space file.ts': [
+          '// LINT.IfChange',
+          'export const A = 1;',
+          '// LINT.ThenChange(crates/a/src/peer.rs)',
+          'export const B = 2;',
+        ].join('\n') + '\n',
+      });
+      execFileSync('chmod', ['+x', join(dir, 'crates/a/src/notice.rs')]);
+      const quietRes = runDiff(dir, null, 5);
+      assert.equal(quietRes.untouchedContracts.length, 0);
+
+      // Renaming update-check.json in notice.rs flags e2e test AND editing inside Rust IfChange after "user" flags peer.rs
+      writeFiles(dir, {
+        'crates/a/src/notice.rs': [
+          'const LABEL: &str = "user";',
+          'const VER: &str = env!("CARGO_PKG_VERSION");',
+          '// LINT.IfChange',
+          'const FILE: &str = "update-check-v2.json";',
+          '// LINT.ThenChange(crates/a/src/peer.rs)',
+          'pub fn f<\'a>(x: &\'a str) -> &\'a str { x } // @seam rs-seam',
+        ].join('\n') + '\n',
+      });
+      const rsDiff = runDiff(dir, null, 5);
+      assert.ok(rsDiff.untouchedContracts.some((c) => c.file === 'crates/a/src/notice.rs' && c.target === 'crates/a/src/peer.rs'));
+      assert.ok(rsDiff.untouchedContracts.some((c) => c.file === 'crates/a/src/notice.rs' && c.target === 'crates/a/tests/e2e.rs' && c.via === '@seam rs-seam'));
+      assert.ok(rsDiff.untouchedBoundaries.some((b) => b.file === 'crates/a/src/notice.rs' && b.peer === 'crates/a/tests/e2e.rs' && b.tokens.includes('file:update-check.json')));
+
+      // Renaming bare sibling twin.ts -> renamed_twin.ts while updating owner.ts must NOT report nonexistent twin.ts
+      execFileSync('git', ['checkout', '--', '.'], { cwd: dir });
+      execFileSync('git', ['mv', 'sub/twin.ts', 'sub/renamed_twin.ts'], { cwd: dir });
+      writeFiles(dir, { 'sub/owner.ts': '// LINT.IfChange\nexport const X = 2;\n// LINT.ThenChange(renamed_twin.ts)\n' });
+      const renRes = runDiff(dir, null, 5);
+      assert.equal(renRes.untouchedContracts.length, 0);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
