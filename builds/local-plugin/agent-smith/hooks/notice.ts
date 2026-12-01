@@ -1,6 +1,7 @@
 import { STEER_NOT_APPLIED_RE, checksReason, noticeReason, reasonFromText } from './reasons.ts';
 import { durationWords } from './clock.ts';
 import { isTerminal } from './format.ts';
+import { STALL_GRACE_MS } from './stale.ts';
 import { isWorkerIdle, pickHead, type ContinuationKind, type TurnLike } from './turns.ts';
 
 export type NoticeContinuationKind = ContinuationKind;
@@ -31,7 +32,7 @@ export interface NoticeRow {
   readonly pipeline?: string | null;
   readonly staleReads?: readonly string[] | null;
   readonly acceptance?: { readonly pending?: boolean; readonly budgetMs?: number; readonly running?: string; readonly checks: readonly { readonly ok: boolean; readonly name?: string }[] };
-  readonly liveness?: { readonly state: string; readonly silentForMs: number; readonly since: number | null; readonly tool?: string } | null;
+  readonly liveness?: { readonly state: string; readonly silentForMs: number; readonly since: number | null; readonly tool?: string; readonly waitingOn?: string } | null;
 }
 
 export type NoticeKind = 'finished' | 'failed' | 'cancelled' | 'attention';
@@ -57,7 +58,7 @@ export interface NoticeJob {
   readonly turns?: { readonly from: number; readonly to: number };
   readonly run?: boolean;
   readonly checksRunning?: string | true;
-  readonly liveness?: { readonly state: 'silent' | 'dead'; readonly tool?: string };
+  readonly liveness?: { readonly state: 'silent' | 'dead' | 'waiting'; readonly tool?: string; readonly waitingOn?: string };
 }
 
 const GLYPH: Record<NoticeKind, string> = { finished: '✓', failed: '✗', cancelled: '■', attention: '!' };
@@ -93,7 +94,8 @@ export function headline(job: NoticeJob): string {
   const reason = job.reason ? compactExcerpt(job.reason, 160) : '';
   const bad = rejected(job);
   const awaiting = job.kind === 'finished' && !job.run && !bad && job.checksRunning !== undefined;
-  const glyph = bad ? GLYPH.failed : awaiting ? '…' : GLYPH[job.kind];
+  const waiting = job.kind === 'attention' && job.liveness?.state === 'waiting';
+  const glyph = bad ? GLYPH.failed : (awaiting || waiting) ? '…' : GLYPH[job.kind];
   const parts: string[] = [`${glyph} ${who(job)}`];
   switch (job.kind) {
     case 'finished':
@@ -111,7 +113,10 @@ export function headline(job: NoticeJob): string {
     case 'cancelled': parts.push('canceled'); break;
     case 'attention':
       if (job.liveness?.state === 'dead') parts.push(`process gone${d ? ` ${d}` : ''}`);
-      else parts.push(`no output${d ? ` for ${d}` : ''}${job.liveness?.tool ? ` (in \`${job.liveness.tool}\`)` : ''}`);
+      else if (waiting) {
+        parts.push(job.liveness?.waitingOn ? `waiting on ${job.liveness.waitingOn}` : 'waiting on team');
+        if (d) parts.push(d);
+      } else parts.push(`no output${d ? ` for ${d}` : ''}${job.liveness?.tool ? ` (in \`${job.liveness.tool}\`)` : ''}`);
       break;
   }
   if (d && job.kind !== 'attention') parts.push(d);
@@ -138,7 +143,8 @@ export function claudeText(jobs: readonly NoticeJob[]): string {
     const counts = new Map<string, number>();
     for (const job of jobs) {
       const label = rejected(job) ? 'failed' : job.checksRunning !== undefined && job.kind === 'finished' && !job.run ? 'exited'
-        : job.kind === 'attention' && job.liveness?.state === 'dead' ? 'process gone' : STATE[job.kind];
+        : job.kind === 'attention' && job.liveness?.state === 'dead' ? 'process gone'
+        : job.kind === 'attention' && job.liveness?.state === 'waiting' ? 'waiting on team' : STATE[job.kind];
       counts.set(label, (counts.get(label) ?? 0) + 1);
     }
     lines.push(`Agent Smith · ${jobs.length} jobs: ${[...shown(counts)].map(([k, n]) => `${n} ${k}`).join(', ')}`);
@@ -153,7 +159,7 @@ export function claudeText(jobs: readonly NoticeJob[]): string {
 }
 
 function shown(counts: ReadonlyMap<string, number>): [string, number][] {
-  return ['done', 'exited', 'failed', 'canceled', 'no output', 'process gone'].flatMap((k) => (counts.has(k) ? [[k, counts.get(k)!] as [string, number]] : []));
+  return ['done', 'exited', 'failed', 'canceled', 'waiting on team', 'no output', 'process gone'].flatMap((k) => (counts.has(k) ? [[k, counts.get(k)!] as [string, number]] : []));
 }
 
 /**
@@ -364,6 +370,7 @@ function kindOf(status: string): NoticeKind | null {
 export function noticeFromRadar(job: NoticeRow, kind: NoticeKind, now: number): NoticeJob {
   const checks = job.acceptance?.checks ?? [];
   const dead = kind === 'attention' && job.liveness?.state === 'dead';
+  const waiting = kind === 'attention' && job.liveness?.state === 'waiting';
   const start = job.chainStartedAt ?? job.startedAt;
   const span = dead
     ? (job.liveness?.since != null ? now - job.liveness.since : null)
@@ -383,7 +390,11 @@ export function noticeFromRadar(job: NoticeRow, kind: NoticeKind, now: number): 
     ...(job.continuationKind ? { continuationKind: job.continuationKind } : {}),
     ...steerNotAppliedFields(job.warnings),
     ...(kind === 'finished' && job.acceptance?.pending === true ? { checksRunning: job.acceptance.running ?? true } : {}),
-    ...(kind === 'attention' ? { liveness: { state: dead ? 'dead' as const : 'silent' as const, ...(job.liveness?.tool ? { tool: job.liveness.tool } : {}) } } : {}),
+    ...(kind === 'attention' ? { liveness: {
+      state: dead ? 'dead' as const : waiting ? 'waiting' as const : 'silent' as const,
+      ...(job.liveness?.tool ? { tool: job.liveness.tool } : {}),
+      ...(waiting && job.liveness?.waitingOn ? { waitingOn: job.liveness.waitingOn } : {}),
+    } } : {}),
   };
 }
 
@@ -468,6 +479,7 @@ export interface Owned {
   readonly readHead?: string;
   readonly at: number;
   readonly until: number;
+  readonly saidWaiting?: boolean;
   readonly saidAttention?: boolean;
   readonly saidDead?: boolean;
   readonly saidExited?: boolean;
@@ -576,6 +588,7 @@ export function due(
         ...(entry.workerId ?? prev.workerId ? { workerId: entry.workerId ?? prev.workerId } : {}),
         ...(Number.isFinite(fromTurn) ? { fromTurn } : {}),
         until: Math.max(prev.until, entry.until),
+        ...(sameId && (prev.saidWaiting || entry.saidWaiting) ? { saidWaiting: true } : {}),
         ...(sameId && (prev.saidAttention || entry.saidAttention) ? { saidAttention: true } : {}),
         ...(sameId && (prev.saidDead || entry.saidDead) ? { saidDead: true } : {}),
         ...(sameId && (prev.saidExited || entry.saidExited) ? { saidExited: true } : {}),
@@ -622,12 +635,12 @@ export function due(
     const turns = workerId ? byWorker.get(workerId) ?? [own] : [own];
     const head = pickHead(turns.map((t) => ({ ...noticeTurn(t), row: t })))?.row ?? own;
     if (head.id !== current.id) {
-      const { saidAttention: _a, saidDead: _d, saidExited: _e, ...rest } = current;
+      const { saidWaiting: _w, saidAttention: _a, saidDead: _d, saidExited: _e, ...rest } = current;
       current = { ...rest, id: head.id, at: now, until: refreshed(current.until) };
     }
     const successor = head.supersededBy ?? head.followedBy;
     if (successor && isTerminal(head.status) && !byId.has(successor)) {
-      const { saidAttention: _a, saidDead: _d, saidExited: _e, ...rest } = current;
+      const { saidWaiting: _w, saidAttention: _a, saidDead: _d, saidExited: _e, ...rest } = current;
       pushKeep({ ...rest, id: successor, at: now, until: refreshed(current.until) });
       continue;
     }
@@ -643,7 +656,12 @@ export function due(
       continue;
     }
     if (kind === null) {
-      if (now <= current.until) pushKeep(current);
+      if (head.liveness?.state === 'waiting' && head.liveness.silentForMs > STALL_GRACE_MS && !current.saidWaiting) {
+        pushNotice(noticeFromRadar(head, 'attention', now));
+        if (now <= current.until) pushKeep({ ...current, saidWaiting: true });
+      } else if (now <= current.until) {
+        pushKeep(current);
+      }
       continue;
     }
     if (head.acceptance?.pending === true && kind !== 'finished' && !held(head, now)) {

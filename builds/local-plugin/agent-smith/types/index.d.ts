@@ -21,7 +21,7 @@ export interface RadarJob {
   readonly failureReason?: string | null;
   readonly failureDetail?: string | null;
   readonly lastEventAt?: number | null;
-  readonly liveness?: { readonly state: 'active' | 'in-tool' | 'waiting' | 'silent' | 'dead'; readonly silentForMs: number; readonly since: number | null; readonly forMs: number; readonly tool?: string } | null;
+  readonly liveness?: { readonly state: 'active' | 'in-tool' | 'waiting' | 'silent' | 'dead'; readonly silentForMs: number; readonly since: number | null; readonly forMs: number; readonly tool?: string; readonly waitingOn?: string } | null;
   readonly pipeline?: string | null;
   readonly stage?: string | null;
   readonly attempt?: number | null;
@@ -86,6 +86,8 @@ export interface TeamMember {
   /** Epoch ms. */
   readonly startedAt: number | null;
   readonly lastEventAt: number | null;
+  /** Epoch ms when the member was woken into `working` (before its next transcript step flushes), when known. */
+  readonly wokeAt?: number | null;
   /** Its newest board post: sequence number and first line. */
   readonly lastPost: { readonly seq: number; readonly text: string } | null;
 }
@@ -96,6 +98,8 @@ export interface Team {
   readonly title: string | null;
   /** Newest board sequence number (agy swarm). */
   readonly boardHead: number | null;
+  /** Epoch ms of the latest board post (agy swarm), when known. */
+  readonly boardUpdatedAt?: number | null;
   /** Members other than the worker itself (the coordinator is the worker and is never listed). */
   readonly members: readonly TeamMember[];
   /** Epoch ms of the snapshot. */

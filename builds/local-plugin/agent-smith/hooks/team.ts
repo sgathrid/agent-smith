@@ -86,6 +86,44 @@ export function memberGlyph(mark: MemberMark): string {
   }
 }
 
+export const SWARM_WAIT = /\bswarm_wait\b|^waiting on team$/i;
+
+export function newestTeamEventAt(team: Team | null | undefined): number | null {
+  let newest: number | null = null;
+  if (typeof team?.boardUpdatedAt === 'number' && Number.isFinite(team.boardUpdatedAt)) {
+    newest = team.boardUpdatedAt;
+  }
+  for (const m of team?.members ?? []) {
+    if (typeof m.lastEventAt === 'number' && Number.isFinite(m.lastEventAt)) {
+      newest = newest === null ? m.lastEventAt : Math.max(newest, m.lastEventAt);
+    }
+    if (typeof m.wokeAt === 'number' && Number.isFinite(m.wokeAt)) {
+      newest = newest === null ? m.wokeAt : Math.max(newest, m.wokeAt);
+    }
+  }
+  return newest;
+}
+
+function memberModelName(member: TeamMember): string {
+  const label = (member.modelLabel ?? '').replace(/\s*\([^)]*\)/g, '').trim();
+  if (label !== '') return label;
+  return (member.model ?? '').trim();
+}
+
+export function waitingOnSummary(team: Team | null | undefined): string | undefined {
+  const working = (team?.members ?? []).filter((m) => m.state === 'working');
+  if (working.length === 0) return undefined;
+  if (working.length === 1) {
+    const w = working[0]!;
+    const model = memberModelName(w);
+    return model ? `${w.name} (${model})` : w.name;
+  }
+  const ordered = sortMembers(working);
+  const shown = ordered.slice(0, 2).map((m) => m.name);
+  const extra = ordered.length > 2 ? `, +${ordered.length - 2}` : '';
+  return `${ordered.length} ${agentsWord(ordered.length)} (${shown.join(', ')}${extra})`;
+}
+
 export function shortModel(member: TeamMember): string {
   const label = (member.modelLabel ?? '').replace(/\s*\([^)]*\)/g, '').trim();
   if (label !== '') {
@@ -105,7 +143,8 @@ export function tokensCell(n: number | null | undefined): string {
 export function stillWorking(member: TeamMember, run: { readonly live: boolean; readonly startedAt: number | null }): boolean {
   if (member.state !== 'working' || !run.live) return false;
   const acted = member.lastEventAt ?? member.startedAt;
-  return !(acted !== null && run.startedAt !== null && acted < run.startedAt);
+  if (acted === null || run.startedAt === null || acted >= run.startedAt) return true;
+  return typeof member.wokeAt === 'number' && Number.isFinite(member.wokeAt) && member.wokeAt >= run.startedAt;
 }
 
 export function settleTeam(team: Team, run: { readonly live: boolean; readonly startedAt: number | null }): Team {

@@ -260,6 +260,16 @@ test('attention text is a fact: "no output for", and a dead process is "process 
   assert.match(buildBatch([cand(dead)], NOW).content!, /process gone 3m/);
 });
 
+test('attention uses liveness.silentForMs when present instead of raw lead lastEventAt', () => {
+  const stalled = job({
+    status: 'attention',
+    lastEventAt: new Date(NOW - 40 * 60_000).toISOString(),
+    liveness: { state: 'silent', silentForMs: 16 * 60_000, since: NOW - 16 * 60_000 },
+  });
+  const batch = buildBatch([cand(stalled, [], true)], NOW);
+  assert.match(batch.content!, /no output for 16m/);
+});
+
 test('a silent job that then dies is pushed again; a dead one is pushed once', () => {
   const silent = job({ status: 'attention', liveness: { state: 'silent', silentForMs: 16 * 60_000, since: NOW - 16 * 60_000 } });
   const dead = job({ status: 'attention', liveness: { state: 'dead', silentForMs: 18 * 60_000, since: NOW - 3 * 60_000 } });

@@ -1,9 +1,10 @@
 import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { agyModelLabel, createAgyTeamReader, type AgyTeamRead } from './agy-team.ts';
+import { settleTeam } from '../surfaces/mod/hooks/team.ts';
 import type { TeamMember } from '../surfaces/mod/types/index.d.ts';
 
 const C = '11111111-aaaa-4aaa-8aaa-000000000000';
@@ -251,6 +252,116 @@ describe('agy swarm', () => {
     assert.equal(byName(r, 'alpha').lastPost?.text, 'fresh');
   });
 
+  it('keeps a member working while a background run_command is active across a 0-tool-call reply, and clears it on finish or kill', () => {
+    swarm({ alpha: member(ALPHA, { wake_mode: 'mentions' }), beta: member(BETA, { wake_mode: 'mentions' }) }, []);
+    chunks(ALPHA, jsonl([
+      planner(0, [call('run_command', { CommandLine: 'cargo test --workspace' })]),
+      result(1, `Tool is running as a background task with task id: ${ALPHA}/task-1\nTask Description: cargo test --workspace`, 'RUNNING'),
+      planner(2, [], { content: 'Waiting for cargo test to finish.' }),
+    ]));
+    chunks(BETA, jsonl([
+      planner(0, [call('run_command', { CommandLine: 'cargo check --workspace' })]),
+      result(1, `Tool is running as a background task with task id: ${BETA}/task-1\nTask Description: cargo check --workspace`, 'RUNNING'),
+      planner(2, [call('manage_task', { Action: 'kill', TaskId: `${BETA}/task-1` })]),
+      result(3, 'killed'),
+      planner(4, [], { content: 'Stopped check.' }),
+    ]));
+    let r = read();
+    const alpha = byName(r, 'alpha');
+    assert.equal(alpha.state, 'working');
+    assert.equal(alpha.activity, 'running tests');
+    assert.equal(byName(r, 'beta').state, 'waiting');
+    assert.equal(byName(r, 'beta').activity, 'replied');
+
+    appendFileSync(sg(ALPHA, 'logs', 'chunks', 'transcript', '00000000.jsonl'), jsonl([
+      system(3, message(`${ALPHA}/task-1`, `Task id "${ALPHA}/task-1" finished with result:\nCommand exited with code 0.`)),
+      planner(4, [call('post_message', { text: '@coordinator [done] green' }), call('swarm_wait', { since: 1 })]),
+      result(5, '{"status":"posted","seq":2}'),
+      result(6, 'Waiting for a message'),
+    ]));
+    r = read();
+    assert.equal(byName(r, 'alpha').state, 'waiting');
+    assert.equal(byName(r, 'alpha').activity, 'posted #2');
+  });
+
+  it('ignores schedule cron background tasks so a parked monitor stays waiting', () => {
+    swarm({ monitor: member(ALPHA, { wake_mode: 'mentions' }) }, []);
+    chunks(ALPHA, jsonl([
+      planner(0, [call('schedule', { CronExpression: '*/3 * * * *', Prompt: '[monitor] check' })]),
+      result(1, `Tool is running as a background task with task id: ${ALPHA}/task-1\nTask Description: Cron: */3 * * * *`, 'RUNNING'),
+      planner(2, [call('swarm_wait', { since: 1, mentions_only: true })]),
+      result(3, 'Waiting for a message'),
+    ]));
+    const r = read();
+    assert.equal(byName(r, 'monitor').state, 'waiting');
+  });
+
+  it('treats wake_mode=working as working before a transcript flush and records wokeAt once without mutating lastEventAt', () => {
+    swarm({ alpha: member(ALPHA, { wake_mode: 'working' }) }, []);
+    chunks(ALPHA, jsonl([
+      planner(0, [call('swarm_wait', { since: 0 })]),
+      result(1, 'Waiting for a message'),
+    ]));
+    const t1 = new Date('2026-01-01T11:00:00Z');
+    const membersFile = sg(C, 'swarm', 'members.json');
+    utimesSync(membersFile, t1, t1);
+    const r1 = read();
+    const alpha1 = byName(r1, 'alpha');
+    assert.equal(alpha1.state, 'working');
+    assert.equal(alpha1.lastEventAt, Date.parse(at(1)));
+    assert.equal(alpha1.wokeAt, t1.getTime());
+
+    // Unrelated members.json rewrite later must not keep bumping alpha's wokeAt.
+    const t2 = new Date('2026-01-01T11:05:00Z');
+    writeFileSync(membersFile, JSON.stringify({
+      title: 'Review the parser',
+      members: {
+        coordinator: { conversation_id: C, role: 'coordinator', applied_model: 'gemini-4-neon-high', killed: false },
+        alpha: member(ALPHA, { wake_mode: 'working' }),
+        beta: member(BETA, { wake_mode: 'mentions' }),
+      },
+    }));
+    utimesSync(membersFile, t2, t2);
+    const r2 = read();
+    const alpha2 = byName(r2, 'alpha');
+    assert.equal(alpha2.state, 'working');
+    assert.equal(alpha2.lastEventAt, Date.parse(at(1)));
+    assert.equal(alpha2.wokeAt, t1.getTime());
+  });
+
+  it('keeps a no-transcript woken member working across settleTeam even when wokeAt < run.startedAt', () => {
+    swarm({ alpha: member(ALPHA, { wake_mode: 'working' }) }, []);
+    const t1 = new Date('2026-01-01T11:00:00Z');
+    utimesSync(sg(C, 'swarm', 'members.json'), t1, t1);
+    const r = read();
+    const alpha = byName(r, 'alpha');
+    assert.equal(alpha.state, 'working');
+    assert.equal(alpha.lastEventAt, null);
+    assert.equal(alpha.startedAt, null);
+    assert.equal(alpha.wokeAt, t1.getTime());
+
+    const settled = settleTeam(r.team, { live: true, startedAt: t1.getTime() + 5_000 });
+    assert.equal(settled.members[0]!.state, 'working');
+  });
+
+  it('surfaces boardUpdatedAt from board.jsonl mtime when posts exist, and null otherwise', () => {
+    swarm({ alpha: member(ALPHA) }, [post(1, 'alpha', 'hello')]);
+    const boardFile = sg(C, 'swarm', 'board.jsonl');
+    const expected = Math.floor(statSync(boardFile).mtimeMs);
+    const r1 = read();
+    assert.equal(r1.team.boardUpdatedAt, expected);
+
+    const later = new Date('2026-01-01T12:00:00Z');
+    appendFileSync(boardFile, jsonl([post(2, 'alpha', 'world')]));
+    utimesSync(boardFile, later, later);
+    const r2 = read();
+    assert.equal(r2.team.boardUpdatedAt, later.getTime());
+
+    rmSync(boardFile);
+    const r3 = read();
+    assert.equal(r3.team.boardUpdatedAt, null);
+  });
+
   it('caps the timeline at the newest 200 events', () => {
     swarm({ alpha: member(ALPHA) }, []);
     const steps: Step[] = [];
@@ -405,6 +516,8 @@ describe('agy team: nothing to show', () => {
 describe('agyModelLabel', () => {
   it('reads agy model ids', () => {
     assert.equal(agyModelLabel('gemini-4-neon-high'), 'Gemini 4 Neon (High)');
+    assert.equal(agyModelLabel('gemini-3.8-flash-high'), 'Gemini 3.8 Flash (High)');
+    assert.equal(agyModelLabel('gemini-3.1-pro-low'), 'Gemini 3.1 Pro (Low)');
     assert.equal(agyModelLabel('gemini-4-flash'), 'Gemini 4 Flash');
     assert.equal(agyModelLabel('Some Model'), null);
     assert.equal(agyModelLabel(null), null);

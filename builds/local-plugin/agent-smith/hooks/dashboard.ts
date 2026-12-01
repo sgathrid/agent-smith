@@ -133,6 +133,10 @@ export function workerLivenessLine(job: RadarJob): WorkerLivenessLine | null {
       return l.silentForMs >= PANE_QUIET_MS
         ? { text: `No output ${elapsed(l.silentForMs)} · process alive`, tone: 'dim' }
         : null;
+    case 'waiting':
+      return l.silentForMs >= PANE_QUIET_MS
+        ? { text: `${l.waitingOn ? `Waiting on ${l.waitingOn}` : 'Waiting on team'} · ${elapsed(l.forMs)}`, tone: 'dim' }
+        : null;
     case 'silent':
       return { text: `No output ${elapsed(l.forMs)}`, tone: 'yellow' };
     case 'dead':

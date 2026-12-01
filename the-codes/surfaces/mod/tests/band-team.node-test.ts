@@ -131,6 +131,8 @@ test('the parent detail leads with the team phrase, and a swarm wait replaces it
   assert.equal(jobDetail(job({ activity: 'waiting on team', team: t }), { tools: false }), 'waiting on 1 of 3 agents');
   const inTool = job({ activity: 'running swarm_wait', liveness: { state: 'in-tool', tool: 'swarm_wait', silentForMs: 0, since: 0, forMs: 120_000 }, team: t });
   assert.equal(jobDetail(inTool, { tools: false }), 'waiting on 1 of 3 agents');
+  const waiting = job({ activity: 'swarm_wait', liveness: { state: 'waiting', waitingOn: 'a (Gemini 4 Carbon)', silentForMs: 120_000, since: 0, forMs: 120_000 }, team: t });
+  assert.equal(jobDetail(waiting, { tools: false }), 'waiting on 1 of 3 agents');
   const silent = job({ activity: 'swarm_wait', liveness: { state: 'silent', silentForMs: 300_000, since: 0, forMs: 300_000 }, team: t });
   assert.equal(jobDetail(silent, { tools: false }), 'waiting on 1 of 3 agents ∙ no output 5m');
   assert.equal(jobDetail(job({ activity: 'swarm_wait' }), { tools: false }), 'swarm_wait');
@@ -154,6 +156,17 @@ test('settleTeam: a member is working only while the run is live and it has acte
   const fresh = team([member('late', { lastEventAt: NOW + 5_000 }), member('idle', { state: 'waiting' })]);
   assert.equal(settleTeam(fresh, { live: true, startedAt: NOW }), fresh, 'unchanged team is the same object');
   assert.equal(settleTeam(t, { live: true, startedAt: null }).members[0]!.state, 'working', 'no known start: nothing predates it');
+
+  const woke = team([
+    member('no-steps-early-wake', { lastEventAt: null, startedAt: null, wokeAt: NOW - 5_000 }),
+    member('turn1-woken-turn2', { lastEventAt: NOW - 10_000, startedAt: NOW - 20_000, wokeAt: NOW + 1_000 }),
+    member('turn1-stale-wake', { lastEventAt: NOW - 10_000, startedAt: NOW - 20_000, wokeAt: NOW - 5_000 }),
+    member('turn1-no-wake', { lastEventAt: NOW - 10_000, startedAt: NOW - 20_000 }),
+  ]);
+  assert.deepEqual(
+    states(settleTeam(woke, { live: true, startedAt: NOW })),
+    ['no-steps-early-wake:working', 'turn1-woken-turn2:working', 'turn1-stale-wake:stopped', 'turn1-no-wake:stopped'],
+  );
 });
 
 test('stopped members read stopped in the header, the phrase, the fold, the glyph and the order', () => {

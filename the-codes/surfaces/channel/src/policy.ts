@@ -114,7 +114,7 @@ export function toNotice(job: WatchableJob, kind: PushKind, now: number): Notice
   const span = dead
     ? (job.liveness?.since == null ? NaN : now - job.liveness.since)
     : kind === 'attention'
-      ? (job.lastEventAt === null ? NaN : now - Date.parse(job.lastEventAt))
+      ? (job.liveness ? job.liveness.silentForMs : job.lastEventAt === null ? NaN : now - Date.parse(job.lastEventAt))
       : typeof job.durationMs === 'number' && Number.isFinite(job.durationMs)
         ? job.durationMs
         : (start && job.finishedAt ? Date.parse(job.finishedAt) - Date.parse(start) : NaN);

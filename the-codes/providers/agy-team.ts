@@ -87,13 +87,17 @@ function readRange(file: string, start: number, length: number): Buffer {
   }
 }
 
-function sizeOf(file: string): number | null {
+function statFile(file: string): { size: number; mtimeMs: number } | null {
   try {
     const st = statSync(file);
-    return st.isFile() ? st.size : null;
+    return st.isFile() ? { size: st.size, mtimeMs: st.mtimeMs } : null;
   } catch {
     return null;
   }
+}
+
+function sizeOf(file: string): number | null {
+  return statFile(file)?.size ?? null;
 }
 
 function sameStart(file: string, sig: Buffer | null): boolean {
@@ -115,6 +119,10 @@ class JsonFiles {
     } catch {
       return hit?.value;
     }
+  }
+
+  mtimeOf(file: string): number | null {
+    return this.cache.get(file)?.mtimeMs ?? null;
   }
 
   forget(keep: (file: string) => boolean): void {
@@ -174,6 +182,9 @@ function stripStamps(content: string): string {
 }
 
 const BOARD_TOOLS: Record<string, string> = { swarm_wait: 'waiting for posts', read_board: 'reading the board', post_message: 'posting' };
+const BG_TASK_RE = /Tool is running as a background task with task id:\s*(\S+)/;
+const BG_DESC_RE = /^Task Description:\s*(.+)$/m;
+const BG_DONE_RE = /Task id "([^"]+)" finished with result:/g;
 
 function postedSeq(content: string): number | null {
   const m = /"status"\s*:\s*"posted"\s*,\s*"seq"\s*:\s*(\d+)/.exec(content);
@@ -183,7 +194,7 @@ function postedSeq(content: string): number | null {
 type ToolEvent = Extract<ActivityEvent, { kind: 'tool' }>;
 
 interface Planner {
-  readonly calls: readonly { name: string; input: string }[];
+  readonly calls: readonly { name: string; input: string; killTaskId?: string }[];
   readonly tools: ToolEvent[];
   readonly results: { status: string; content: string }[];
   onlyResults: boolean;
@@ -202,6 +213,7 @@ class MemberAggregate {
   lastReply: string | null = null;
   private lastReplySequence: number | null = null;
   brief: string | null = null;
+  private readonly bgTasks = new Map<string, string>();
   private readonly parentConv: string;
 
   constructor(parentConv: string) { this.parentConv = parentConv; }
@@ -222,7 +234,17 @@ class MemberAggregate {
     else if (type === 'GENERIC') this.addResult(step, index);
     else {
       if (this.planner) this.planner.onlyResults = false;
-      if (this.brief === null) this.brief = this.briefFrom(type, str(step['content']));
+      const content = str(step['content']);
+      if (type === 'SYSTEM_MESSAGE' && content !== null) this.closeBgTasks(content);
+      if (this.brief === null) this.brief = this.briefFrom(type, content);
+    }
+  }
+
+  private closeBgTasks(content: string): void {
+    if (this.bgTasks.size === 0) return;
+    BG_DONE_RE.lastIndex = 0;
+    for (let m = BG_DONE_RE.exec(content); m !== null; m = BG_DONE_RE.exec(content)) {
+      this.bgTasks.delete(m[1]!);
     }
   }
 
@@ -231,7 +253,16 @@ class MemberAggregate {
     if (typeof out === 'number' && Number.isFinite(out)) this.tokensOut = (this.tokensOut ?? 0) + out;
     this.model = str(step['model']) ?? this.model;
     const raw = Array.isArray(step['tool_calls']) ? step['tool_calls'] : [];
-    const calls = raw.filter(isObj).map((c) => ({ name: String(c['name'] ?? ''), input: JSON.stringify(decodeArgs(c['args'])) }));
+    const calls = raw.filter(isObj).map((c) => {
+      const name = String(c['name'] ?? '');
+      const decoded = decodeArgs(c['args']);
+      const killTaskId = name === 'manage_task' && decoded['Action'] === 'kill' && typeof decoded['TaskId'] === 'string'
+        ? decoded['TaskId']
+        : undefined;
+      return killTaskId !== undefined
+        ? { name, input: JSON.stringify(decoded), killTaskId }
+        : { name, input: JSON.stringify(decoded) };
+    });
     this.toolCount += calls.length;
     const content = str(step['content']);
     if (content !== null && content.trim() !== '') this.push({ sequence: index, kind: 'assistant', at, text: cap(content) });
@@ -249,6 +280,7 @@ class MemberAggregate {
   private addResult(step: Json, index: number): void {
     const p = this.planner;
     if (!p || p.results.length >= p.calls.length) return;
+    const call = p.calls[p.results.length]!;
     const status = String(step['status'] ?? '');
     const content = stripStamps(String(step['content'] ?? ''));
     const ev = p.tools[p.results.length]!;
@@ -256,6 +288,16 @@ class MemberAggregate {
     ev.stepIndex = index;
     ev.output = cap(content);
     ev.state = status === 'DONE' ? 'done' : status === 'ERROR' ? 'error' : 'active';
+    if (status === 'RUNNING' && call.name !== 'schedule') {
+      const m = BG_TASK_RE.exec(content);
+      if (m) {
+        const desc = BG_DESC_RE.exec(content)?.[1]?.trim();
+        const label = classify(call.name, call.input).label || (desc ? oneLine(desc, 60) : call.name);
+        this.bgTasks.set(m[1]!, label);
+      }
+    } else if (status === 'DONE' && call.killTaskId !== undefined) {
+      this.bgTasks.delete(call.killTaskId);
+    }
     p.results.push({ status, content });
   }
 
@@ -294,10 +336,20 @@ class MemberAggregate {
     return this.events.filter((e) => !(e.kind === 'assistant' && e.sequence === reply)).map((e) => ({ ...e }));
   }
 
+  hasOpenBgTask(): boolean {
+    return this.bgTasks.size > 0;
+  }
+
+  latestBgTask(): string | null {
+    let last: string | null = null;
+    for (const label of this.bgTasks.values()) last = label;
+    return last;
+  }
+
   activity(): string | null {
     const p = this.planner;
     if (!p) return null;
-    if (p.calls.length === 0) return 'replied';
+    if (p.calls.length === 0) return this.latestBgTask() ?? 'replied';
     const post = p.calls.findIndex((c) => c.name === 'post_message');
     const seq = post >= 0 && p.results[post] ? postedSeq(p.results[post]!.content) : null;
     if (seq !== null) return `posted #${seq}`;
@@ -383,6 +435,7 @@ interface Post { readonly seq: number; readonly text: string }
 
 class Board {
   head: number | null = null;
+  mtimeMs: number | null = null;
   readonly lastPosts = new Map<string, Post>();
   readonly briefs = new Map<string, string>();
   private offset = 0;
@@ -394,6 +447,7 @@ class Board {
 
   private reset(): void {
     this.head = null;
+    this.mtimeMs = null;
     this.lastPosts.clear();
     this.briefs.clear();
     this.offset = 0;
@@ -411,10 +465,15 @@ class Board {
   }
 
   private readOnce(budget: number, coordinator: string | null): number | null {
-    const size = sizeOf(this.file);
-    if (size === null) return this.offset === 0 ? 0 : null;
+    const st = statFile(this.file);
+    if (st === null) {
+      this.mtimeMs = null;
+      return this.offset === 0 ? 0 : null;
+    }
+    const { size, mtimeMs } = st;
     if (size < this.offset) return null;
     if (!sameStart(this.file, this.sig)) return null;
+    this.mtimeMs = mtimeMs;
     if (this.sig === null || this.sig.length < REWRITE_SIGNATURE_BYTES) this.sig = readRange(this.file, 0, Math.min(size, REWRITE_SIGNATURE_BYTES));
     const n = Math.min(size - this.offset, budget);
     if (n <= 0) return 0;
@@ -450,7 +509,7 @@ class Board {
 
 /** `gemini-4-neon-high` → `Gemini 4 Neon (High)`. */
 export function agyModelLabel(model: string | null): string | null {
-  if (model === null || !/^[a-z0-9]+(?:-[a-z0-9]+)+$/.test(model)) return null;
+  if (model === null || !/^[a-z0-9]+(?:-[a-z0-9.]+)+$/.test(model)) return null;
   const words = model.split('-').map((w) => w[0]!.toUpperCase() + w.slice(1));
   const effort = /^(?:minimal|low|medium|high|xhigh|max)$/i.test(words[words.length - 1]!) ? words.pop()! : null;
   return effort ? `${words.join(' ')} (${effort})` : words.join(' ');
@@ -481,12 +540,14 @@ export function createAgyTeamReader(options: AgyTeamReaderOptions): AgyTeamReade
   const subDir = path.join(base, 'subagents');
   const json = new JsonFiles();
   const transcripts = new Map<string, Transcript>();
+  const wokeAt = new Map<string, number>();
   let board: Board | null = null;
 
   const isDir = (p: string): boolean => { try { return statSync(p).isDirectory(); } catch { return false; } };
 
-  function swarmSeats(): { seats: Seat[]; title: string | null; coordinator: string | null } | null {
-    const roster = json.readKeepingLastGood(path.join(swarmDir, 'members.json'));
+  function swarmSeats(): { seats: Seat[]; title: string | null; coordinator: string | null; membersMtimeMs: number | null } | null {
+    const membersFile = path.join(swarmDir, 'members.json');
+    const roster = json.readKeepingLastGood(membersFile);
     if (!isObj(roster) || !isObj(roster['members'])) return null;
     const seats: Seat[] = [];
     let coordinator: string | null = null;
@@ -501,7 +562,7 @@ export function createAgyTeamReader(options: AgyTeamReaderOptions): AgyTeamReade
         model, killed: m['killed'] === true, wakeMode: str(m['wake_mode']), order: order++,
       });
     }
-    return { seats, title: str(roster['title']), coordinator };
+    return { seats, title: str(roster['title']), coordinator, membersMtimeMs: json.mtimeOf(membersFile) };
   }
 
   function subagentSeats(): Seat[] {
@@ -540,14 +601,17 @@ export function createAgyTeamReader(options: AgyTeamReaderOptions): AgyTeamReade
     const log = t?.log ?? null;
     const hasSteps = log !== null && log.lastType !== '';
     const stopped = hasSteps && !t!.partial && log.runStopped();
+    const bgOpen = log !== null && log.hasOpenBgTask();
     if (swarm) {
       if (seat.killed) return 'killed';
+      if (bgOpen || seat.wakeMode === 'working') return 'working';
       if (hasSteps) return stopped ? 'waiting' : 'working';
       return seat.wakeMode === 'mentions' || seat.wakeMode === 'anything' ? 'waiting' : 'working';
     }
     // A sub-agent's final reply is its result; agy marks it KILLED once reaped, which is not a failure.
-    if (stopped && log!.finalReply() !== null) return 'done';
+    if (stopped && log!.finalReply() !== null && !bgOpen) return 'done';
     if (seat.killed) return 'killed';
+    if (bgOpen) return 'working';
     return stopped ? 'waiting' : 'working';
   }
 
@@ -558,10 +622,11 @@ export function createAgyTeamReader(options: AgyTeamReaderOptions): AgyTeamReade
     let seats: Seat[];
     let title: string | null = null;
     let coordinator: string | null = null;
+    let membersMtimeMs: number | null = null;
     if (swarm) {
       const s = swarmSeats();
       if (s === null) return null;
-      ({ seats, title, coordinator } = s);
+      ({ seats, title, coordinator, membersMtimeMs } = s);
     } else {
       seats = subagentSeats();
     }
@@ -577,6 +642,8 @@ export function createAgyTeamReader(options: AgyTeamReaderOptions): AgyTeamReade
 
     const live = new Set(seats.map((s) => s.conv).filter((c): c is string => c !== null));
     for (const c of transcripts.keys()) if (!live.has(c)) transcripts.delete(c);
+    const seatNames = new Set(seats.map((s) => s.name));
+    for (const name of wokeAt.keys()) if (!seatNames.has(name)) wokeAt.delete(name);
     for (const seat of seats) {
       if (seat.conv === null) continue;
       budget -= transcriptFor(seat.conv).read(Math.max(0, budget));
@@ -587,6 +654,16 @@ export function createAgyTeamReader(options: AgyTeamReaderOptions): AgyTeamReade
     for (const seat of seats) {
       const t = seat.conv ? transcripts.get(seat.conv) ?? null : null;
       const log = t?.log ?? null;
+      const hasSteps = log !== null && log.lastType !== '';
+      const stopped = hasSteps && !t!.partial && log.runStopped();
+      if (swarm && seat.wakeMode === 'working' && !seat.killed) {
+        if (!wokeAt.has(seat.name) && membersMtimeMs !== null && (!hasSteps || stopped)) {
+          wokeAt.set(seat.name, Math.floor(membersMtimeMs));
+        }
+      } else {
+        wokeAt.delete(seat.name);
+      }
+      const woke = wokeAt.get(seat.name) ?? null;
       const brief = (swarm ? board?.briefs.get(seat.name) : undefined) ?? log?.brief ?? null;
       const post = swarm ? board?.lastPosts.get(seat.name) ?? null : null;
       const taskLine = str(tasks[seat.name]);
@@ -600,6 +677,7 @@ export function createAgyTeamReader(options: AgyTeamReaderOptions): AgyTeamReade
         tokensOut: log?.tokensOut ?? null,
         startedAt: log?.startedAt ?? null,
         lastEventAt: log?.lastEventAt ?? null,
+        ...(woke !== null ? { wokeAt: woke } : {}),
         lastPost: post ? { seq: post.seq, text: firstLine(post.text) } : null,
       });
       const reply = post === null ? log?.finalReply() ?? null : null;
@@ -610,8 +688,19 @@ export function createAgyTeamReader(options: AgyTeamReaderOptions): AgyTeamReade
         truncated: log?.truncated ?? false,
       });
     }
+    const boardUpdatedAt = swarm && board !== null && board.head !== null && board.mtimeMs !== null
+      ? Math.floor(board.mtimeMs)
+      : null;
     return {
-      team: { schema: 1, source: swarm ? 'agy-swarm' : 'agy-subagents', title, boardHead: board?.head ?? null, members, updatedAt: nowMs },
+      team: {
+        schema: 1,
+        source: swarm ? 'agy-swarm' : 'agy-subagents',
+        title,
+        boardHead: board?.head ?? null,
+        boardUpdatedAt,
+        members,
+        updatedAt: nowMs,
+      },
       views,
     };
   }

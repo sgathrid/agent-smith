@@ -72,7 +72,12 @@ export function withTeamCounts<T extends JobSummary>(j: T): Omit<T, 'team'> & { 
   return counts === null ? rest : { ...rest, team: counts };
 }
 export function livenessView(l: Liveness | null) {
-  return l === null ? null : { state: l.state, silentForMs: l.silentForMs, ...(l.tool ? { tool: l.tool } : {}) };
+  return l === null ? null : {
+    state: l.state,
+    silentForMs: l.silentForMs,
+    ...(l.tool ? { tool: l.tool } : {}),
+    ...(l.waitingOn ? { waitingOn: l.waitingOn } : {}),
+  };
 }
 function evidence(j: JobSummary) {
   return {

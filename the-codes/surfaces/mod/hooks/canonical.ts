@@ -139,10 +139,12 @@ function member(v: unknown): TeamMember | null {
   const m = record(v);
   if (m === null || typeof m.id !== 'string' || m.id === '' || typeof m.name !== 'string' || !MEMBER_STATES.has(String(m.state))) return null;
   const post = record(m.lastPost);
+  const wokeAt = epochOrNull(m.wokeAt);
   return { id: m.id, name: m.name, role: typeof m.role === 'string' ? m.role : '',
     model: textOrNull(m.model), modelLabel: textOrNull(m.modelLabel), task: textOrNull(m.task),
     state: m.state as TeamMember['state'], activity: textOrNull(m.activity), toolCount: number(m.toolCount) ?? 0,
     tokensOut: number(m.tokensOut), startedAt: epochOrNull(m.startedAt), lastEventAt: epochOrNull(m.lastEventAt),
+    ...(wokeAt !== null ? { wokeAt } : {}),
     lastPost: post && number(post.seq) !== null && typeof post.text === 'string' ? { seq: number(post.seq)!, text: post.text } : null };
 }
 /** A `Team` (schema 1) or null; members that are not valid are dropped, an empty team is none. */
@@ -151,7 +153,9 @@ export function parseTeam(value: unknown): Team | null {
   if (t === null || t.schema !== 1 || (t.source !== 'agy-swarm' && t.source !== 'agy-subagents') || !Array.isArray(t.members)) return null;
   const members = t.members.map(member).filter((m): m is TeamMember => m !== null);
   if (members.length === 0) return null;
-  return { schema: 1, source: t.source, title: textOrNull(t.title), boardHead: number(t.boardHead), members,
+  const boardUpdatedAt = epochOrNull(t.boardUpdatedAt);
+  return { schema: 1, source: t.source, title: textOrNull(t.title), boardHead: number(t.boardHead),
+    ...(boardUpdatedAt !== null ? { boardUpdatedAt } : {}), members,
     updatedAt: epochOrNull(t.updatedAt) ?? 0 };
 }
 function viewEvent(value: unknown): ActivityEvent | null {
