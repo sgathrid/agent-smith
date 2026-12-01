@@ -43,6 +43,7 @@ function plan(t) {
   const add = (from, to) => files.push({ from, to });
   for (const f of walk(join(src, "skills"))) add(f, join(t.skills, relative(join(src, "skills"), f)));
   for (const f of walk(join(src, "shared"))) add(f, join(t.home, "shared", relative(join(src, "shared"), f)));
+  add(join(src, "scripts", "graph.mjs"), join(t.home, "scripts", "graph.mjs"));
   add(join(src, "stance.md"), join(t.home, "stance.md"));
   return files;
 }

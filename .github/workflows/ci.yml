@@ -73,6 +73,7 @@ jobs:
         with:
           node-version: 22
       - run: node construct/scripts/check.mjs
+      - run: node --test construct/scripts/graph.test.mjs
 
   plugin-version-bumped:
     # Installed copies are keyed by version: a changed build under an unchanged

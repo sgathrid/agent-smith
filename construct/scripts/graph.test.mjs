@@ -1,0 +1,641 @@
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, dirname } from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { buildGraph, diffGraphs, findCycles, findImpact, findOwners, moduleOf, runDiff } from './graph.mjs';
+
+const GRAPH_BIN = join(dirname(fileURLToPath(import.meta.url)), 'graph.mjs');
+
+function makeTempRepo(files) {
+  const dir = mkdtempSync(join(tmpdir(), 'construct-graph-'));
+  writeFiles(dir, files);
+  execFileSync('git', ['init', '-q'], { cwd: dir });
+  execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: dir });
+  execFileSync('git', ['config', 'user.name', 'Test'], { cwd: dir });
+  execFileSync('git', ['add', '.'], { cwd: dir });
+  execFileSync('git', ['commit', '-q', '-m', 'init'], { cwd: dir });
+  return dir;
+}
+
+function writeFiles(root, files) {
+  for (const [rel, content] of Object.entries(files)) {
+    const full = join(root, rel);
+    mkdirSync(dirname(full), { recursive: true });
+    writeFileSync(full, content);
+  }
+}
+
+describe('graph.mjs --diff', () => {
+  it('detects new import cycles without re-reporting pre-existing ones', () => {
+    const dir = makeTempRepo({
+      'src/old/x.ts': "import { y } from './y.js';\nexport const x = y;\n",
+      'src/old/y.ts': "import { x } from './x.js';\nexport const y = x;\n",
+      'src/a.ts': "import { b } from './b';\nexport const a = b;\n",
+      'src/b.ts': "import { c } from './c';\nexport const b = c;\n",
+      'src/c.ts': 'export const c = 1;\n',
+    });
+    try {
+      // Introduce cycle a -> b -> c -> a
+      writeFiles(dir, { 'src/c.ts': "import { a } from './a';\nexport const c = a;\n" });
+      const res = runDiff(dir, null, 5);
+      assert.equal(res.newCycles.length, 1);
+      assert.deepEqual(res.newCycles[0], ['src/a.ts', 'src/b.ts', 'src/c.ts', 'src/a.ts']);
+      assert.equal(res.resolvedCycles.length, 0);
+
+      // Now break the pre-existing x <-> y cycle and verify resolvedCycles + --cycles
+      writeFiles(dir, { 'src/old/y.ts': 'export const y = 1;\n' });
+      const res2 = runDiff(dir, null, 5);
+      assert.equal(res2.resolvedCycles.length, 1);
+      assert.deepEqual(res2.resolvedCycles[0], ['src/old/x.ts', 'src/old/y.ts', 'src/old/x.ts']);
+
+      const cycOut = execFileSync(process.execPath, [GRAPH_BIN, '--cwd', dir, '--cycles'], { encoding: 'utf8' }).trim();
+      assert.ok(cycOut.includes('cycles: 1 total (shortest 3, longest 3 hops)'));
+      assert.ok(cycOut.includes('src/a.ts -> src/b.ts -> src/c.ts -> src/a.ts'));
+
+      // Break remaining cycle too -> --cycles prints clean
+      writeFiles(dir, { 'src/c.ts': 'export const c = 1;\n' });
+      const cleanCyc = execFileSync(process.execPath, [GRAPH_BIN, '--cwd', dir, '--cycles'], { encoding: 'utf8' }).trim();
+      assert.equal(cleanCyc, 'clean');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('detects new cross-module edges only when a boundary is crossed for the first time', () => {
+    const dir = makeTempRepo({
+      'src/ui/button.ts': "import { core } from '../core/state';\nexport const btn = core;\n",
+      'src/ui/panel.ts': 'export const panel = 1;\n',
+      'src/core/state.ts': 'export const core = 1;\n',
+      'src/billing/charge.ts': 'export const charge = 1;\n',
+    });
+    try {
+      // ui -> core already exists (should NOT be reported); ui -> billing is new (SHOULD be reported)
+      writeFiles(dir, {
+        'src/ui/panel.ts': "import { core } from '../core/state';\nimport { charge } from '../billing/charge';\nexport const panel = [core, charge];\n",
+      });
+      const res = runDiff(dir, null, 5);
+      assert.equal(res.newCrossModuleEdges.length, 1);
+      assert.equal(res.newCrossModuleEdges[0].boundary, 'src/ui -> src/billing');
+      assert.deepEqual(res.newCrossModuleEdges[0].examples, ['src/ui/panel.ts -> src/billing/charge.ts']);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('reports high fan-in hubs touched by the diff', () => {
+    const dir = makeTempRepo({
+      'src/hub.ts': 'export const hub = 1;\n',
+      'src/leaf.ts': 'export const leaf = 1;\n',
+      'src/c1.ts': "import { hub } from './hub';\nexport const c1 = hub;\n",
+      'src/c2.ts': "import { hub } from './hub';\nexport const c2 = hub;\n",
+      'src/c3.ts': "import { hub } from './hub';\nexport const c3 = hub;\n",
+      'src/c4.ts': "import { hub } from './hub';\nexport const c4 = hub;\n",
+      'src/c5.ts': "import { hub } from './hub';\nexport const c5 = hub;\n",
+    });
+    try {
+      writeFiles(dir, {
+        'src/hub.ts': 'export const hub = 2;\n',
+        'src/leaf.ts': 'export const leaf = 2;\n',
+      });
+      const res = runDiff(dir, null, 5);
+      assert.equal(res.hubs.length, 1);
+      assert.equal(res.hubs[0].file, 'src/hub.ts');
+      assert.equal(res.hubs[0].dependents, 5);
+      assert.equal(res.hubs[0].sample.length, 4);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('falls back to HEAD~1..HEAD when working tree is clean and prints clean when nothing noteworthy', () => {
+    const dir = makeTempRepo({ 'src/a.ts': 'export const a = 1;\n' });
+    try {
+      writeFiles(dir, { 'src/a.ts': 'export const a = 2;\n' });
+      execFileSync('git', ['add', '.'], { cwd: dir });
+      execFileSync('git', ['commit', '-q', '-m', 'second'], { cwd: dir });
+      const out = execFileSync(process.execPath, [GRAPH_BIN, '--diff'], { cwd: dir, encoding: 'utf8' }).trim();
+      assert.equal(out, 'diff vs HEAD~1 (1 changed): clean');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('excludes test files from hub counts, hub targets, and cross-module edges', () => {
+    const dir = makeTempRepo({
+      'src/core/hub.ts': 'export const hub = 1;\n',
+      'src/core/__tests__/helper.ts': 'export const h = 1;\n',
+      'src/ui/a.test.ts': "import { hub } from '../core/hub';\nexport const a = hub;\n",
+      'src/ui/b.test.ts': "import { hub } from '../core/hub';\nexport const b = hub;\n",
+      'src/ui/c.test.ts': "import { hub } from '../core/hub';\nexport const c = hub;\n",
+      'src/ui/d.test.ts': "import { hub } from '../core/hub';\nexport const d = hub;\n",
+      'src/ui/e.test.ts': "import { hub } from '../core/hub';\nexport const e = hub;\n",
+      'src/ui/view.ts': 'export const view = 1;\n',
+    });
+    try {
+      // Touch hub (5 test dependents, 0 prod) and add a test-only cross-module edge + prod cross-module edge
+      writeFiles(dir, {
+        'src/core/hub.ts': 'export const hub = 2;\n',
+        'src/ui/view.ts': "import { hub } from '../core/hub';\nexport const view = hub;\n",
+      });
+      const res = runDiff(dir, null, 5);
+      assert.equal(res.hubs.length, 0);
+      // Test edges in base must NOT mask the first real prod ui -> core boundary crossing
+      assert.equal(res.newCrossModuleEdges.length, 1);
+      assert.equal(res.newCrossModuleEdges[0].boundary, 'src/ui -> src/core');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('skips erased import type / export type for cycles but includes them for hub fan-in and --impact', () => {
+    const dir = makeTempRepo({
+      'src/types.ts': 'export type Contract = { id: string };\n',
+      'src/a.ts': "import { b } from './b';\nimport type { Contract } from './types';\nexport type A = Contract;\nexport const a = b;\n",
+      'src/b.ts': "import type { Contract } from './types';\nexport const b = 1;\n",
+      'src/c.ts': "import type { Contract } from './types';\nexport const c = 1;\n",
+      'src/d.ts': "import type { Contract } from './types';\nexport const d = 1;\n",
+      'src/e.ts': "import type { Contract } from './types';\nexport const e = 1;\n",
+    });
+    try {
+      writeFiles(dir, {
+        'src/b.ts': "import type { A } from './a';\nimport { type A as A2 } from './a';\nimport type { Contract } from './types';\nconst s = `import { a } from './a'`;\nexport const b: A | A2 | Contract = s;\n",
+        'src/types.ts': 'export type Contract = { id: string; v: number };\n',
+      });
+      const res = runDiff(dir, null, 5);
+      assert.equal(res.newCycles.length, 0);
+      assert.equal(res.hubs.length, 1);
+      assert.equal(res.hubs[0].file, 'src/types.ts');
+      assert.equal(res.hubs[0].dependents, 5);
+
+      const [impact] = findImpact(dir, ['src/types.ts']);
+      assert.equal(impact.direct.length, 5);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('exits non-zero on invalid CLI usage', () => {
+    assert.throws(() => execFileSync(process.execPath, [GRAPH_BIN, '--bogus'], { stdio: 'pipe' }));
+    assert.throws(() => execFileSync(process.execPath, [GRAPH_BIN, '--owners'], { stdio: 'pipe' }));
+  });
+});
+
+describe('graph.mjs --owners', () => {
+  it('ranks and groups matching files and exported symbols across languages', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'construct-owners-'));
+    try {
+      writeFiles(dir, {
+        'src/auth/token.ts': 'export function refreshToken() {}\nexport const TOKEN_TTL = 60;\n',
+        'src/misc/notes.ts': 'export function formatNote() {}\n',
+        'pkg/session.py': 'def validate_token():\n    pass\n',
+        'internal/auth/store.go': 'package auth\nfunc LoadToken() {}\n',
+        'crates/core/src/token.rs': 'pub struct TokenCache {}\npub fn issue_token() {}\n',
+      });
+      const matches = findOwners(dir, ['token']);
+      assert.equal(matches.length, 4);
+      assert.ok(matches.slice(0, 2).some((m) => m.file === 'src/auth/token.ts' && m.exports.includes('refreshToken')));
+      assert.ok(matches.some((m) => m.file === 'pkg/session.py' && m.exports.includes('validate_token')));
+      assert.ok(matches.some((m) => m.file === 'internal/auth/store.go' && m.exports.includes('LoadToken')));
+      assert.ok(matches.some((m) => m.file === 'crates/core/src/token.rs' && m.exports.includes('TokenCache')));
+
+      const multi = findOwners(dir, ['auth', 'token']);
+      assert.equal(multi[0].file, 'src/auth/token.ts');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('tokenizes identifiers, excludes tests, avoids mid-word noise, and weights basenames over ancestor dirs', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'construct-owners-tok-'));
+    try {
+      writeFiles(dir, {
+        'scripts/check-version.mjs': 'export function run() {}\n',
+        'src/channel/tools.ts': 'export function slimAck() {}\n',
+        'src/ui/fallback.ts': 'export const PANE_FALLBACK = 1;\nexport class ProgressTracker {}\n',
+        'src/forge/random.ts': 'export const x = 1;\n',
+        'src/other/forge.ts': 'export const y = 1;\n',
+        'src/channel/__tests__/tools.test.ts': 'export function slimAckTest() {}\n',
+      });
+      assert.equal(findOwners(dir, ['check_version'])[0].file, 'scripts/check-version.mjs');
+      assert.equal(findOwners(dir, ['checkVersion'])[0].file, 'scripts/check-version.mjs');
+
+      const ackMatches = findOwners(dir, ['ack']);
+      assert.deepEqual(ackMatches.map((m) => m.file), ['src/channel/tools.ts']);
+
+      const forgeMatches = findOwners(dir, ['forge']);
+      assert.equal(forgeMatches[0].file, 'src/other/forge.ts');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+  it('excludes .d.ts and tests.rs, prints +N more when truncated, and prints no matches on 0 hits', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'construct-owners-polish-'));
+    try {
+      const files = {
+        'src/types/widget.d.ts': 'export interface Widget {}\n',
+        'crates/app/src/tests.rs': 'pub fn widget_test() {}\n',
+      };
+      for (let i = 1; i <= 17; i++) files[`src/w${String(i).padStart(2, '0')}.ts`] = `export function widget${i}() {}\n`;
+      writeFiles(dir, files);
+
+      const matches = findOwners(dir, ['widget'], Infinity);
+      assert.equal(matches.length, 17);
+      assert.ok(!matches.some((m) => m.file.endsWith('.d.ts') || m.file.endsWith('tests.rs')));
+
+      const cliOut = execFileSync(process.execPath, [GRAPH_BIN, '--cwd', dir, '--owners', 'widget'], { encoding: 'utf8' }).trim();
+      assert.ok(cliOut.includes('... +2 more (pass --all for full list)'));
+
+      const noneOut = execFileSync(process.execPath, [GRAPH_BIN, '--cwd', dir, '--owners', 'quantumZork'], { encoding: 'utf8' }).trim();
+      assert.equal(noneOut, 'no matches');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('drops short stop-tokens from multi-token queries like isTerminal', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'construct-owners-stop-'));
+    try {
+      writeFiles(dir, {
+        'src/format.ts': 'export function isTerminal() {}\n',
+        'src/version.ts': 'export function isNewer() {}\n',
+        'src/model.ts': 'export function isClaudeModel() {}\n',
+        'src/time.ts': 'export function nowIso() {}\n',
+      });
+      const matches = findOwners(dir, ['isTerminal']);
+      assert.deepEqual(matches.map((m) => m.file), ['src/format.ts']);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('multi-language import parsing', () => {
+  it('resolves JS/TS relative, index, trailing-slash, TS .js->.ts, and ignores comments', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'construct-js-'));
+    try {
+      const files = {
+        'src/a.ts': "// import { ghost } from './ghost';\nimport { b } from './b.js';\nimport { idx } from './sub/';\n",
+        'src/b.ts': 'export const b = 1;\n',
+        'src/sub/index.ts': 'export const idx = 2;\n',
+        'src/ghost.ts': 'export const ghost = 3;\n',
+      };
+      writeFiles(dir, files);
+      const g = buildGraph(dir, Object.keys(files));
+      assert.deepEqual([...g.get('src/a.ts')].sort(), ['src/b.ts', 'src/sub/index.ts']);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('resolves Python relative and absolute from-pkg-import-sub imports', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'construct-py-'));
+    try {
+      const files = {
+        'app/__init__.py': '',
+        'app/main.py': 'from . import (\n  helper,\n)\nfrom app import db\n',
+        'app/helper.py': 'from ..app import db\n',
+        'app/db.py': 'def connect(): pass\n',
+      };
+      writeFiles(dir, files);
+      const g = buildGraph(dir, Object.keys(files));
+      assert.deepEqual([...g.get('app/main.py')].sort(), ['app/db.py', 'app/helper.py']);
+      assert.deepEqual([...g.get('app/helper.py')].sort(), ['app/db.py']);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('resolves Go local package imports via go.mod to all non-test files in the package', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'construct-go-'));
+    try {
+      const files = {
+        'go.mod': 'module example.com/demo\n\ngo 1.22\n',
+        'cmd/app/main.go': 'package main\nimport (\n  "fmt"\n  "example.com/demo/pkg/store"\n)\nfunc main() {}\n',
+        'pkg/store/a.go': 'package store\nfunc Open() {}\n',
+        'pkg/store/b.go': 'package store\nfunc Close() {}\n',
+        'pkg/store/store_test.go': 'package store\nfunc TestOpen() {}\n',
+      };
+      writeFiles(dir, files);
+      const srcFiles = ['cmd/app/main.go', 'pkg/store/a.go', 'pkg/store/b.go', 'pkg/store/store_test.go'];
+      const g = buildGraph(dir, srcFiles);
+      assert.deepEqual([...g.get('cmd/app/main.go')].sort(), ['pkg/store/a.go', 'pkg/store/b.go']);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('resolves Rust mod, use crate::{...}, super::, and Cargo workspace crate imports', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'construct-rs-'));
+    try {
+      const files = {
+        'crates/core-lib/Cargo.toml': '[package]\nname = "core-lib"\nversion = "0.1.0"\n',
+        'crates/core-lib/src/lib.rs': 'pub mod auth;\npub mod net;\n',
+        'crates/core-lib/src/auth.rs': 'use crate::{net::client::send};\n',
+        'crates/core-lib/src/net/mod.rs': 'pub mod client;\n',
+        'crates/core-lib/src/net/client.rs': 'use super::super::auth;\n',
+        'crates/app/Cargo.toml': '[package]\nname = "app"\nversion = "0.1.0"\n',
+        'crates/app/src/main.rs': 'use core_lib::{auth, net::client};\n',
+      };
+      writeFiles(dir, files);
+      const rsFiles = Object.keys(files).filter((f) => f.endsWith('.rs'));
+      const g = buildGraph(dir, rsFiles);
+      assert.deepEqual([...g.get('crates/core-lib/src/lib.rs')].sort(), ['crates/core-lib/src/auth.rs', 'crates/core-lib/src/net/mod.rs']);
+      assert.deepEqual([...g.get('crates/core-lib/src/auth.rs')], ['crates/core-lib/src/net/client.rs']);
+      assert.deepEqual([...g.get('crates/core-lib/src/net/client.rs')], ['crates/core-lib/src/auth.rs']);
+      assert.deepEqual([...g.get('crates/app/src/main.rs')].sort(), [
+        'crates/core-lib/src/auth.rs',
+        'crates/core-lib/src/lib.rs',
+        'crates/core-lib/src/net/client.rs',
+      ]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('graph.mjs --impact and package-root grouping', () => {
+  it('computes direct, 2-hop, and transitive non-test dependents and returns clean for leaves', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'construct-impact-'));
+    try {
+      writeFiles(dir, {
+        'src/core.ts': 'export const core = 1;\n',
+        'src/mid.ts': "import { core } from './core';\nexport const mid = core;\n",
+        'src/top.ts': "import { mid } from './mid';\nexport const top = mid;\n",
+        'src/app.ts': "import { top } from './top';\nexport const app = top;\n",
+        'src/core.test.ts': "import { core } from './core';\nexport const t = core;\n",
+      });
+      const [res] = findImpact(dir, ['src/core.ts']);
+      assert.deepEqual(res.direct, ['src/mid.ts']);
+      assert.deepEqual(res.twoHop, ['src/top.ts']);
+      assert.equal(res.transitiveCount, 3);
+
+      const leafOut = execFileSync(process.execPath, [GRAPH_BIN, '--impact', 'src/app.ts'], { cwd: dir, encoding: 'utf8' }).trim();
+      assert.ok(leafOut.includes('src/app.ts (0 direct, 0 2-hop, 0 transitive)'));
+      assert.ok(leafOut.includes('tests (0): none'));
+
+      // >8 direct callers shown without truncation by default (up to 20); --all shows >20
+      const many = { 'src/hub.ts': 'export const h = 1;\n' };
+      for (let i = 1; i <= 22; i++) many[`src/c${String(i).padStart(2, '0')}.ts`] = "import { h } from './hub';\nexport const c = h;\n";
+      writeFiles(dir, many);
+      const defaultOut = execFileSync(process.execPath, [GRAPH_BIN, '--impact', 'src/hub.ts'], { cwd: dir, encoding: 'utf8' }).trim();
+      assert.ok(defaultOut.includes('src/c10.ts'));
+      assert.ok(defaultOut.includes('+2 more'));
+      const allOut = execFileSync(process.execPath, [GRAPH_BIN, '--impact', 'src/hub.ts', '--all'], { cwd: dir, encoding: 'utf8' }).trim();
+      assert.ok(allOut.includes('src/c22.ts'));
+      assert.ok(!allOut.includes('more'));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('groups deep monorepo subtrees by nearest package manifest below repo root', () => {
+    const dir = makeTempRepo({
+      'package.json': '{"name":"root"}\n',
+      'the-codes/surfaces/channel/package.json': '{"name":"channel"}\n',
+      'the-codes/surfaces/mod/package.json': '{"name":"mod"}\n',
+      'the-codes/surfaces/channel/src/a.ts': 'export const a = 1;\n',
+      'the-codes/surfaces/mod/hooks/b.ts': 'export const b = 1;\n',
+      'src/plain/deep/file.ts': 'export const f = 1;\n',
+    });
+    try {
+      assert.equal(moduleOf('the-codes/surfaces/channel/src/a.ts', dir), 'the-codes/surfaces/channel');
+      assert.equal(moduleOf('the-codes/surfaces/mod/hooks/b.ts', dir), 'the-codes/surfaces/mod');
+      assert.equal(moduleOf('src/plain/deep/file.ts', dir), 'src/plain');
+
+      writeFiles(dir, {
+        'the-codes/surfaces/channel/src/a.ts': "import { b } from '../../mod/hooks/b';\nexport const a = b;\n",
+      });
+      const res = runDiff(dir, null, 5);
+      assert.equal(res.newCrossModuleEdges.length, 1);
+      assert.equal(res.newCrossModuleEdges[0].boundary, 'the-codes/surfaces/channel -> the-codes/surfaces/mod');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('errors on --impact for directories, non-source files, and ignored paths, and shows tests separately', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'construct-impact-err-'));
+    try {
+      writeFiles(dir, {
+        'package.json': '{"name":"demo"}\n',
+        'src/core.ts': 'export const core = 1;\n',
+        'src/core.test.ts': "import { core } from './core';\nexport const t = core;\n",
+        'build/gen.ts': 'export const g = 1;\n',
+      });
+      const out = execFileSync(process.execPath, [GRAPH_BIN, '--cwd', dir, '--impact', 'src/core.ts'], { encoding: 'utf8' }).trim();
+      assert.ok(out.includes('tests (1): src/core.test.ts'));
+      assert.throws(() => execFileSync(process.execPath, [GRAPH_BIN, '--cwd', dir, '--impact', 'src'], { stdio: 'pipe' }));
+      assert.throws(() => execFileSync(process.execPath, [GRAPH_BIN, '--cwd', dir, '--impact', 'package.json'], { stdio: 'pipe' }));
+      assert.throws(() => execFileSync(process.execPath, [GRAPH_BIN, '--cwd', dir, '--impact', 'build/gen.ts'], { stdio: 'pipe' }));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('includes transitive tests via re-exports in --impact, nearest first', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'construct-impact-trans-tests-'));
+    try {
+      writeFiles(dir, {
+        'src/leaf.ts': 'export const leaf = 1;\n',
+        'src/barrel.ts': "export { leaf } from './leaf';\n",
+        'src/app.ts': "import { leaf } from './barrel';\nexport const app = leaf;\n",
+        'src/direct.test.ts': "import { leaf } from './leaf';\nexport const d = leaf;\n",
+        'src/consumer.test.ts': "import { leaf } from './barrel';\nexport const c = leaf;\n",
+        'src/a-far.test.ts': "import { app } from './app';\nexport const f = app;\n",
+      });
+      const [imp] = findImpact(dir, ['src/leaf.ts']);
+      assert.deepEqual(imp.tests, ['src/direct.test.ts', 'src/consumer.test.ts', 'src/a-far.test.ts']);
+      const out = execFileSync(process.execPath, [GRAPH_BIN, '--cwd', dir, '--impact', 'src/leaf.ts'], { encoding: 'utf8' }).trim();
+      assert.ok(out.includes('tests (3): src/direct.test.ts, src/consumer.test.ts, src/a-far.test.ts'));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('review hardening: aliases, unresolved notes, merge-base, renames, sanitizer, iterative Tarjan', () => {
+  it('resolves tsconfig paths aliases and reports remaining unresolved local/alias imports', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'construct-alias-'));
+    try {
+      writeFiles(dir, {
+        'tsconfig.json': '{\n  // comment\n  "compilerOptions": { "baseUrl": ".", "paths": { "@/*": ["src/*"] } }\n}\n',
+        'src/lib/util.ts': 'export const u = 1;\n',
+        'src/app.ts': "import { u } from '@/lib/util';\nimport { nope } from '@/lib/missing';\nexport const a = [u, nope];\n",
+      });
+      const [impact] = findImpact(dir, ['src/lib/util.ts']);
+      assert.deepEqual(impact.direct, ['src/app.ts']);
+      const out = execFileSync(process.execPath, [GRAPH_BIN, '--cwd', dir, '--cycles'], { encoding: 'utf8' }).trim();
+      assert.ok(out.includes('note: 1 unresolved local/alias imports'));
+      assert.ok(out.includes('@/lib/missing'));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('handles semicolon-free files, regex literals with /*, and string/template imports without false edges', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'construct-sanitize-'));
+    try {
+      const files = {
+        'src/a.ts': [
+          'export type Foo = number',
+          'const re = /\\/\\*/g',
+          'const s1 = "import { fake } from \'./fake\'"',
+          'const s2 = `import { fake } from "./fake"`',
+          "import { b } from './b'",
+          'export const a = [re, s1, s2, b]',
+        ].join('\n') + '\n',
+        'src/b.ts': 'export const b = 1\n',
+        'src/fake.ts': 'export const fake = 2\n',
+      };
+      writeFiles(dir, files);
+      const g = buildGraph(dir, Object.keys(files));
+      assert.deepEqual([...g.get('src/a.ts')], ['src/b.ts']);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('uses merge-base on feature branches and suppresses false cycles when renaming files in pre-existing cycles', () => {
+    const dir = makeTempRepo({
+      'src/old1.ts': "import { o2 } from './old2';\nexport const o1 = o2;\n",
+      'src/old2.ts': "import { o1 } from './old1';\nexport const o2 = o1;\n",
+      'src/a.ts': 'export const a = 1;\n',
+      'src/b.ts': 'export const b = 1;\n',
+    });
+    try {
+      execFileSync('git', ['branch', '-M', 'main'], { cwd: dir });
+      execFileSync('git', ['checkout', '-q', '-b', 'feat'], { cwd: dir });
+
+      // Commit 1 on feat: introduce a <-> b cycle
+      writeFiles(dir, {
+        'src/a.ts': "import { b } from './b';\nexport const a = b;\n",
+        'src/b.ts': "import { a } from './a';\nexport const b = a;\n",
+      });
+      execFileSync('git', ['add', '.'], { cwd: dir });
+      execFileSync('git', ['commit', '-q', '-m', 'add cycle'], { cwd: dir });
+
+      // Commit 2 on feat: rename old1.ts -> old1_renamed.ts (pre-existing cycle) + trivial touch
+      execFileSync('git', ['mv', 'src/old1.ts', 'src/old1_renamed.ts'], { cwd: dir });
+      writeFiles(dir, { 'src/old2.ts': "import { o1 } from './old1_renamed';\nexport const o2 = o1;\n" });
+      execFileSync('git', ['add', '.'], { cwd: dir });
+      execFileSync('git', ['commit', '-q', '-m', 'rename in pre-existing cycle'], { cwd: dir });
+
+      // On clean feature branch, default --diff compares merge-base(HEAD, main)..HEAD:
+      // must catch Commit 1's a <-> b cycle AND NOT report renamed old1_renamed <-> old2 as new or resolved!
+      const res = runDiff(dir, null, 5);
+      assert.equal(res.newCycles.length, 1);
+      assert.deepEqual(res.newCycles[0], ['src/a.ts', 'src/b.ts', 'src/a.ts']);
+      assert.equal(res.resolvedCycles.length, 0);
+
+      // Advance main with an unrelated cycle; --diff main must use merge-base so feat doesn't "resolve" main's cycle
+      execFileSync('git', ['checkout', '-q', 'main'], { cwd: dir });
+      writeFiles(dir, {
+        'src/m1.ts': "import { m2 } from './m2';\nexport const m1 = m2;\n",
+        'src/m2.ts': "import { m1 } from './m1';\nexport const m2 = m1;\n",
+      });
+      execFileSync('git', ['add', '.'], { cwd: dir });
+      execFileSync('git', ['commit', '-q', '-m', 'unrelated main cycle'], { cwd: dir });
+      execFileSync('git', ['checkout', '-q', 'feat'], { cwd: dir });
+
+      const vsMain = runDiff(dir, 'main', 5);
+      assert.equal(vsMain.resolvedCycles.length, 0);
+      assert.equal(vsMain.newCycles.length, 1);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('runs iterative Tarjan SCC on a 6,000-node import chain without stack overflow', () => {
+    const N = 6000;
+    const g = new Map();
+    for (let i = 0; i < N; i++) {
+      g.set(`f${i}.ts`, new Set(i + 1 < N ? [`f${i + 1}.ts`] : []));
+    }
+    assert.deepEqual(findCycles(g), []);
+    // Close a 2-node cycle at the very tail of the 6,000-node chain
+    g.get(`f${N - 1}.ts`).add(`f${N - 2}.ts`);
+    const cycles = findCycles(g);
+    assert.equal(cycles.length, 1);
+    assert.deepEqual(cycles[0], [`f${N - 2}.ts`, `f${N - 1}.ts`, `f${N - 2}.ts`]);
+  });
+
+  it('resolves JS/TS workspace packages (@acme/util and subpaths) and counts unresolved subpaths', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'construct-ws-'));
+    try {
+      writeFiles(dir, {
+        'package.json': '{"name":"mono","private":true}\n',
+        'packages/util/package.json': '{"name":"@acme/util","main":"./dist/index.js","exports":{".":"./src/index.ts","./fmt":"./src/fmt.ts"}}\n',
+        'packages/util/src/index.ts': 'export const util = 1;\n',
+        'packages/util/src/fmt.ts': 'export const fmt = 2;\n',
+        'apps/web/src/app.ts': "import { util } from '@acme/util';\nimport { fmt } from '@acme/util/fmt';\nimport { nope } from '@acme/util/missing';\nexport const x = [util, fmt, nope];\n",
+      });
+      const [imp1] = findImpact(dir, ['packages/util/src/index.ts']);
+      assert.deepEqual(imp1.direct, ['apps/web/src/app.ts']);
+      const [imp2] = findImpact(dir, ['packages/util/src/fmt.ts']);
+      assert.deepEqual(imp2.direct, ['apps/web/src/app.ts']);
+      const out = execFileSync(process.execPath, [GRAPH_BIN, '--cwd', dir, '--cycles'], { encoding: 'utf8' }).trim();
+      assert.ok(out.includes('note: 1 unresolved local/alias imports'));
+      assert.ok(out.includes('@acme/util/missing'));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('prints helpful --help documenting all modes, --diff defaults, and flags', () => {
+    const out = execFileSync(process.execPath, [GRAPH_BIN, '--help'], { encoding: 'utf8' });
+    assert.ok(out.includes('--diff'));
+    assert.ok(out.includes('--impact'));
+    assert.ok(out.includes('--owners'));
+    assert.ok(out.includes('--cycles'));
+    assert.ok(out.includes('--cwd'));
+    assert.ok(out.includes('--all'));
+    assert.ok(out.includes('merge-base'));
+  });
+
+  it('caps --cycles at 20 shortest with summary header, collapses >10-hop chains, and expands with --all', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'construct-cyc-cap-'));
+    try {
+      const files = {};
+      // 22 distinct 2-node cycles
+      for (let i = 1; i <= 22; i++) {
+        const k = String(i).padStart(2, '0');
+        files[`src/p${k}a.ts`] = `import { b } from './p${k}b';\nexport const a = b;\n`;
+        files[`src/p${k}b.ts`] = `import { a } from './p${k}a';\nexport const b = a;\n`;
+      }
+      // Plus one 12-hop cycle
+      for (let i = 0; i < 12; i++) {
+        const nxt = (i + 1) % 12;
+        files[`src/long${i}.ts`] = `import { v } from './long${nxt}';\nexport const v = ${i};\n`;
+      }
+      writeFiles(dir, files);
+
+      const bounded = execFileSync(process.execPath, [GRAPH_BIN, '--cwd', dir, '--cycles'], { encoding: 'utf8' }).trim();
+      assert.ok(bounded.startsWith('cycles: 23 total (shortest 2, longest 12 hops)'));
+      assert.ok(bounded.includes('... +3 more (pass --all for full list)'));
+
+      const full = execFileSync(process.execPath, [GRAPH_BIN, '--cwd', dir, '--cycles', '--all'], { encoding: 'utf8' }).trim();
+      assert.ok(!full.includes('pass --all'));
+      assert.ok(full.includes('src/long11.ts'));
+
+      // Verify >10-hop collapsing when it's in the top 20
+      const dir2 = mkdtempSync(join(tmpdir(), 'construct-long-cyc-'));
+      try {
+        const longFiles = {};
+        for (let i = 0; i < 12; i++) {
+          const nxt = (i + 1) % 12;
+          longFiles[`src/l${i}.ts`] = `import { v } from './l${nxt}';\nexport const v = ${i};\n`;
+        }
+        writeFiles(dir2, longFiles);
+        const collapsed = execFileSync(process.execPath, [GRAPH_BIN, '--cwd', dir2, '--cycles'], { encoding: 'utf8' }).trim();
+        assert.ok(collapsed.includes('... (6 more)'));
+      } finally {
+        rmSync(dir2, { recursive: true, force: true });
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
