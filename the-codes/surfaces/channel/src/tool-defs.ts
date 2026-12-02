@@ -83,8 +83,8 @@ const jobFields = {
 };
 const ACCEPTANCE_OUTPUT = open({
   state: { type: 'string', enum: ['accepted', 'rejected', 'unchecked'] },
-  passed: strings('Check names that passed (concise).'), failed: strings('Check names that failed (concise).'),
-  failures: { type: 'object', additionalProperties: { type: 'string' }, description: 'Concise failure detail per failed check (concise status).' },
+  passed: strings('Check names that passed (concise).'), failed: strings('Check names that failed (list_jobs).'),
+  failures: { type: 'object', additionalProperties: { type: 'string' }, description: 'Failed check name to concise failure detail (concise status).' },
   checks: { type: 'array', description: 'Per-check results (detailed).' },
   pending: typed('boolean', 'Checks have not run yet.'), reason: typed('string'),
 }, ['state']);

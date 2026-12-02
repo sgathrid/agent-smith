@@ -71,9 +71,11 @@ function checkLines(checks: readonly BriefCheck[], mode?: string): string[] {
   const gatingHeader = nonImplement
     ? 'These run after you finish; report their result if you run them:'
     : 'These checks run automatically after you finish and decide acceptance:';
-  const skipSuiteNote = nonImplement
+  // Only work that edits code iterates; a pipeline stage passes its role or name as the mode,
+  // so a stage such as 'security-audit' is not told about tests for its changes.
+  const skipSuiteNote = mode !== undefined && mode !== 'implement'
     ? []
-    : ["Don't run the full check suites yourself; Agent Smith runs them when you finish. While iterating, run only the tests that cover or relate to your changes."];
+    : ["Don't run the slow ones yourself; while iterating, run only the tests your change touches."];
   return [
     ...(gating.length === 0 ? [] : [gatingHeader, ...gating.map(checkLine)]),
     ...(advisory.length === 0

@@ -319,8 +319,8 @@ prompt, joined by a blank line:
 3. `Context: <context>` when `spawn_job.context` or `stage.context` is set;
 4. the checks as `name: command` (with `(in cwd)` when a check has its own), noting that
    they run automatically after the worker finishes and decide acceptance, and (outside
-   `review`/`moderate`/`verify`) telling the worker not to run the full check suites itself
-   and to run only tests covering or related to its changes while iterating. `blocking:false`
+   `review`/`moderate`/`verify`) telling the worker not to run the slow ones itself and to
+   run only the tests its change touches while iterating. `blocking:false`
    checks are listed separately as information only. The service describes checks in the brief
    while the owning supervisor (or pipeline `runner.ts`) runs them;
 5. the mode's guidance, when the mode is in the closed set;
@@ -428,7 +428,8 @@ placeholder shows checks running; `checksCanceled: true` always means something 
 320 chars, extracted from the full 8 KB verdict streams before tail slicing). Default per-check
 timeout is 60 s; `cwd` resolves against the job's cwd.
 `status` merges the sidecar (`unchecked` when absent or unreadable) and exposes concise per-check
-`acceptance.failures` in concise mode (omitted when all checks pass and in `list_jobs`). Cold-started follow-up
+`acceptance.failures` in concise mode, keyed by every failed check's name (replacing the
+`failed` name list there; omitted when all checks pass). `list_jobs` keeps `failed` names only. Cold-started follow-up
 turns run their inherited or overridden checks in the new owner (supervisor) just like
 `spawn_job` (`tools.ts` does not run checks for `follow_up`). Pipeline stages use the same
 rules (`StageResult.acceptance` `passed|failed|unchecked`, reported by `pipeline_status`).
@@ -445,7 +446,8 @@ Interaction with `follow_up` and `steer`:
 Completion notices lead with execution status and truncate worker prose at a sentence
 or word boundary. They include provider, elapsed time, changed-file count and the
 check tally only when recorded evidence exists. When checks fail, the Claude-facing notice
-appends concise `check <name>: …` failure lines (capped per check and per job; stripped from
+appends concise `check <name>: …` failure lines (capped per check, per job and at 12 lines per
+notice, whole checks only; check output is untrusted data like the report; stripped from
 the user-facing transcript row by `displayNoticeText`) so the orchestrator can act without
 re-running checks. A notice waits for a pending verdict up to
 the placeholder's `budgetMs` (`ACCEPTANCE_HOLD_MS` = 5 min without one). If it must fire

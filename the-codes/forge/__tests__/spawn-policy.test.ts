@@ -155,7 +155,7 @@ test('the brief names the workspace, context and checks when given', async () =>
   assert.ok(sent.includes('These checks run automatically after you finish and decide acceptance:'));
   assert.ok(sent.includes('- tests: `npm test`'));
   assert.ok(sent.includes('for information only:\n- lint: `npm run lint` (in pkg)'), 'a non-blocking check is not presented as the bar');
-  assert.ok(sent.includes("Don't run the full check suites yourself; Agent Smith runs them when you finish. While iterating, run only the tests that cover or relate to your changes."));
+  assert.ok(sent.includes("Don't run the slow ones yourself; while iterating, run only the tests your change touches."));
   assert.ok(sent.includes(MODE_PRESETS.implement.guidance));
   assert.match(sent, /Only claim what you can point to/);
   assert.ok(sent.endsWith('\n\nadd the flag'));
@@ -200,15 +200,18 @@ test('a pipeline stage brief leaves the workspace line to the stage prompt', asy
 
 test('workspace, checks, and closing lines vary by mode as specified', () => {
   const checks = [{ name: 'unit', command: 'npm test' }];
-  const skipSuites = "Don't run the full check suites yourself; Agent Smith runs them when you finish. While iterating, run only the tests that cover or relate to your changes.";
+  const skipSuites = "Don't run the slow ones yourself; while iterating, run only the tests your change touches.";
   const impl = buildBrief({ mode: 'implement', preset: MODE_PRESETS.implement, cwd: '/w', checks });
   assert.ok(impl.includes('Workspace: /w. Make changes only inside it; edits elsewhere go unreviewed.'));
   assert.ok(impl.includes('These checks run automatically after you finish and decide acceptance:'));
   assert.ok(impl.includes(skipSuites));
   assert.ok(impl.includes('Start your report with `Status: DONE`, `Status: DONE_WITH_CONCERNS` or `Status: BLOCKED`.'));
 
+  const stage = buildBrief({ mode: 'security-audit', cwd: '/w', checks, pipelineStage: true });
+  assert.equal(stage.includes(skipSuites), false, 'a pipeline stage outside implement is not told to iterate on tests');
+
   const implNoChecks = buildBrief({ mode: 'implement', preset: MODE_PRESETS.implement, cwd: '/w' });
-  assert.equal(implNoChecks.includes(skipSuites), false, 'do not mention full check suites when no checks are attached');
+  assert.equal(implNoChecks.includes(skipSuites), false, 'no iteration note when no checks are attached');
 
   const rev = buildBrief({ mode: 'review', preset: MODE_PRESETS.review, cwd: '/w', checks });
   assert.ok(rev.includes('\nWorkspace: /w.\n'));
