@@ -1,6 +1,6 @@
 {
   "name": "agent-smith",
-  "version": "0.6.3",
+  "version": "0.6.4",
   "description": "Delegate to Codex, OpenCode, agy, and Kimi workers from Claude Code, with live progress, resumable conversations, and executable checks.",
   "author": {
     "name": "Agent Smith"

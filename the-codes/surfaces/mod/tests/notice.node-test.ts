@@ -796,3 +796,15 @@ test('claudeText caps expanded failed checks to 3 per job and emits zero extra l
   const passed = claudeText([notice({ id: 'j-ok', name: 'ok', provider: 'codex', checks: { passed: 2, total: 2 } })]);
   assert.equal(passed, 'Agent Smith · ✓ ok (codex) · checks 2/2\nstatus j-ok');
 });
+
+test('claudeText caps failure detail across all jobs in one notice, whole checks only', () => {
+  const four = (id: string) => notice({
+    id, name: id, provider: 'codex', role: 'implement',
+    checks: { passed: 0, total: 1, failed: ['t'], failures: [{ name: 't', detail: 'l1\nl2\nl3\nl4' }] },
+  });
+  const text = claudeText([four('j-1'), four('j-2'), four('j-3'), four('j-4')]);
+  const detail = text.split('\n').filter((l) => l.startsWith('check ') || l.startsWith('| '));
+  assert.equal(detail.length, 12, text);
+  assert.equal(text.split('\n').filter((l) => l.startsWith('check ')).length, 3, 'the fourth job keeps only its headline');
+  assert.match(text, /^status j-1, j-2, j-3, j-4$/m);
+});

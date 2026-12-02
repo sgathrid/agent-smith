@@ -74,6 +74,7 @@ test('extractCheckFailure extracts node:test failing tests summary including bla
       '✖ acceptance rules (1.23ms)',
       'AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:',
       "'accepted' !== 'rejected'",
+      'at repo/checks.test.ts:18',
     ].join('\n'),
   );
 });
@@ -175,4 +176,53 @@ test('resolveCheckFailure, summarizeNoticeChecks, and failedCheckMap stay zero-b
     failures: [{ name: 'topos', detail: '- `a.ts:4`: blocking issue' }],
   });
   assert.deepEqual(failedCheckMap(mixed), { topos: '- `a.ts:4`: blocking issue' });
+});
+
+test('extractCheckFailure reads node:test TAP: the failing leaf test, its error and location, not the suite', () => {
+  const tap = [
+    'TAP version 13',
+    '# Subtest: suite',
+    '    # Subtest: compares',
+    '    not ok 2 - compares',
+    '      ---',
+    '      duration_ms: 0.49475',
+    "      type: 'test'",
+    "      location: '/repo/test/x.test.mjs:2:51'",
+    "      failureType: 'testCodeFailure'",
+    '      error: |-',
+    '        Expected values to be strictly equal:',
+    '        ',
+    '        1 !== 2',
+    '        ',
+    "      code: 'ERR_ASSERTION'",
+    '      expected: 2',
+    '      stack: |-',
+    '        TestContext.<anonymous> (file:///repo/test/x.test.mjs:2:81)',
+    '      ...',
+    '    1..2',
+    'not ok 1 - suite',
+    '  ---',
+    "  failureType: 'subtestsFailed'",
+    "  error: '1 subtest failed'",
+    '  ...',
+    '# fail 1',
+  ].join('\n');
+  assert.equal(
+    extractCheckFailure({ outputTail: tap, exitCode: 1 }),
+    ['not ok 2 - compares', 'Expected values to be strictly equal:', '1 !== 2', 'at test/x.test.mjs:2'].join('\n'),
+  );
+});
+
+test('summarizeNoticeChecks and failedCheckMap tolerate malformed records read back from disk', () => {
+  const raw = [null, 3, 'x', [], { name: 'lint', ok: false, outputTail: 42, stdoutTail: null }, { name: 'unit', ok: true }];
+  assert.deepEqual(summarizeNoticeChecks(raw), { passed: 1, total: 2, failed: ['lint'] });
+  assert.deepEqual(failedCheckMap(raw), { lint: 'failed' });
+});
+
+test('failedCheckMap keys every failed check, so it stands in for the failed name list', () => {
+  assert.deepEqual(
+    failedCheckMap([{ name: 'a', ok: false, exitCode: 2 }, { name: 'b', ok: false }, { name: 'c', ok: true }]),
+    { a: 'exit 2', b: 'failed' },
+  );
+  assert.equal(failedCheckMap([{ name: 'c', ok: true }]), null);
 });

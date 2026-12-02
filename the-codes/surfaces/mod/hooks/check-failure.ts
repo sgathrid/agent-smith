@@ -128,6 +128,76 @@ function extractBlockingSection(lines: readonly string[]): string[] | null {
   return null;
 }
 
+const TEST_SCAN_LINES = 24;
+const INTERNAL_FRAME_RE = /\(?(?:node:|internal\/)|[\\/]node_modules[\\/]/;
+const FRAME_LOCATION_RE = /(?:file:\/\/)?([^\s()]+?):(\d+)(?::(\d+))?\)?$/;
+
+/**
+ * The first stack frame outside the runtime and node_modules, as `at <dir/file>:<line>`
+ * (the last two path segments, so the line number survives clipping), or null.
+ */
+function firstUserFrame(lines: readonly string[], from: number): string | null {
+  for (let j = from; j < lines.length; j++) {
+    const t = lines[j]!.trim();
+    if (!STACK_FRAME_RE.test(t)) return null;
+    if (INTERNAL_FRAME_RE.test(t)) continue;
+    const at = shortLocation(t);
+    if (at !== null) return `at ${at}`;
+  }
+  return null;
+}
+
+/** `<dir/file>:<line>` from a frame or location, keeping the last two path segments. */
+function shortLocation(s: string): string | null {
+  const m = FRAME_LOCATION_RE.exec(s.replace(/'$/, ''));
+  if (m === null) return null;
+  const file = m[1]!.replace(/^'/, '').split(/[\\/]/).filter(Boolean).slice(-2).join('/');
+  return `${file}:${m[2]}`;
+}
+
+const TAP_NOT_OK_RE = /^not ok \d+\b/;
+const TAP_KEY_RE = /^([A-Za-z_]+):\s*(.*)$/;
+
+/** The keys of the TAP YAML block opening at `start` (its `---` line), block scalars joined. */
+function tapFields(lines: readonly string[], start: number): Map<string, string> {
+  const fields = new Map<string, string>();
+  const indent = (l: string) => l.length - l.trimStart().length;
+  const base = indent(lines[start]!);
+  for (let i = start + 1; i < lines.length; i++) {
+    const line = lines[i]!;
+    if (line.trim() === '...') break;
+    if (line.trim() === '' || indent(line) !== base) continue;
+    const m = TAP_KEY_RE.exec(line.trim());
+    if (m === null) continue;
+    let value = m[2]!;
+    if (/^[|>][-+]?$/.test(value)) {
+      const body: string[] = [];
+      while (i + 1 < lines.length && (lines[i + 1]!.trim() === '' || indent(lines[i + 1]!) > base)) body.push(lines[++i]!.trim());
+      value = body.join('\n');
+    }
+    fields.set(m[1]!, value.replace(/^'(.*)'$/s, '$1'));
+  }
+  return fields;
+}
+
+/**
+ * node:test's TAP reporter (its default when output is piped before Node 23): the
+ * first failing leaf test, its error and its location. A suite's own entry only
+ * says its subtests failed, so it is skipped for the test that did.
+ */
+function extractTapFailure(lines: readonly string[]): string[] | null {
+  for (let i = 0; i < lines.length - 1; i++) {
+    const head = lines[i]!.trim();
+    if (!TAP_NOT_OK_RE.test(head) || lines[i + 1]!.trim() !== '---') continue;
+    const fields = tapFields(lines, i + 1);
+    if (fields.get('failureType') === 'subtestsFailed') continue;
+    const error = (fields.get('error') ?? '').split('\n').map((l) => l.trim()).filter((l) => l !== '').slice(0, 2);
+    const at = fields.has('location') ? shortLocation(fields.get('location')!) : null;
+    return [head, ...error, ...(at === null ? [] : [`at ${at}`])];
+  }
+  return null;
+}
+
 /**
  * Extract the failing test name and its assertion/error lines from common test
  * runners (node:test, vitest, jest, pytest, cargo test, go test, plugin test).
@@ -147,14 +217,15 @@ function extractTestFailure(lines: readonly string[]): string[] | null {
     if (!TEST_FAIL_RE.test(trimmed) || NODE_FAIL_SUMMARY_RE.test(trimmed) || WRAPPER_NOISE_RE.test(trimmed)) continue;
     const collected = [trimmed];
     let hasMessage = false;
-    for (let j = i + 1; j < scope.length && collected.length < CHECK_FAILURE_MAX_LINES; j++) {
+    let frame: string | null = null;
+    for (let j = i + 1; j < scope.length && j <= i + TEST_SCAN_LINES; j++) {
       const nextRaw = scope[j]!;
       const next = nextRaw.trim();
       if (next === '') {
         // Node assert.equal inserts one blank line before the actual/expected diff.
         const peekRaw = scope[j + 1];
         const peek = peekRaw?.trim() ?? '';
-        if (peek !== '' && !STACK_FRAME_RE.test(peek) && (/^\s/.test(peekRaw!) || TEST_DETAIL_RE.test(peek))) {
+        if (peek !== '' && (STACK_FRAME_RE.test(peek) || /^\s/.test(peekRaw!) || TEST_DETAIL_RE.test(peek))) {
           continue;
         }
         if (hasMessage) break;
@@ -162,18 +233,18 @@ function extractTestFailure(lines: readonly string[]): string[] | null {
       }
       if (PASS_OR_INFO_RE.test(next) || WRAPPER_NOISE_RE.test(next)) break;
       if (STACK_FRAME_RE.test(next)) {
-        if (hasMessage) break;
-        collected.push(next);
+        frame = firstUserFrame(scope, j);
         break;
       }
       if (TEST_FAIL_RE.test(next) || /^\s/.test(nextRaw) || TEST_DETAIL_RE.test(next)) {
-        collected.push(next);
+        if (collected.length < CHECK_FAILURE_MAX_LINES) collected.push(next);
         hasMessage = true;
       } else {
         break;
       }
     }
-    return collected;
+    // The location is what the fix needs most, so it displaces the last message line.
+    return frame === null ? collected : [...collected.slice(0, CHECK_FAILURE_MAX_LINES - 1), frame];
   }
   return null;
 }
@@ -230,14 +301,15 @@ export function extractCheckFailure(input: CheckFailureInput): string | null {
     return capLines([why], 1);
   }
 
-  const rawOutput = input.stdoutTail !== undefined || input.stderrTail !== undefined
-    ? [input.stdoutTail ?? '', input.stderrTail ?? ''].filter((s) => s !== '').join('\n')
-    : (input.outputTail ?? '');
+  const rawOutput = typeof input.stdoutTail === 'string' || typeof input.stderrTail === 'string'
+    ? [text(input.stdoutTail), text(input.stderrTail)].filter((s) => s !== '').join('\n')
+    : text(input.outputTail);
 
   const lines = rawOutput === '' ? [] : cleanLines(rawOutput);
   const extracted = lines.length === 0
     ? null
     : extractBlockingSection(lines)
+      ?? extractTapFailure(lines)
       ?? extractTestFailure(lines)
       ?? extractErrorLines(lines)
       ?? extractTailFallback(lines);
@@ -265,8 +337,17 @@ export function resolveCheckFailure(check: CheckFailureInput): string | null {
   return extractCheckFailure(check);
 }
 
+/** Records read back from disk may be hand-edited or partly written; anything not a string is no text. */
+function text(v: unknown): string {
+  return typeof v === 'string' ? v : '';
+}
+
+function isCheck(c: unknown): c is CheckLike {
+  return typeof c === 'object' && c !== null && !Array.isArray(c);
+}
+
 function checkName(c: CheckLike): string | null {
-  const n = typeof c.name === 'string' ? c.name : c.check?.name;
+  const n = typeof c.name === 'string' ? c.name : isCheck(c.check) ? c.check.name : undefined;
   return typeof n === 'string' && n !== '' ? n : null;
 }
 
@@ -278,8 +359,9 @@ function checkPassed(c: CheckLike): boolean {
  * Single builder for notice check tallies and concise failure details, shared
  * by the mod announcer (`notice.ts`) and hook announcer (`watch-source.ts`).
  */
-export function summarizeNoticeChecks(checks: readonly CheckLike[] | undefined): NoticeChecks | null {
-  if (!Array.isArray(checks) || checks.length === 0) return null;
+export function summarizeNoticeChecks(raw: readonly unknown[] | undefined): NoticeChecks | null {
+  const checks = Array.isArray(raw) ? raw.filter(isCheck) : [];
+  if (checks.length === 0) return null;
   const passed = checks.filter(checkPassed).length;
   const failed: string[] = [];
   const failures: CheckFailure[] = [];
@@ -301,17 +383,18 @@ export function summarizeNoticeChecks(checks: readonly CheckLike[] | undefined):
 
 /**
  * Map of failed check name → concise failure detail, for concise `status` and
- * `pipeline_status` views. Returns null when no failed check has detail.
+ * `pipeline_status` views. Every named failed check has an entry, so the keys
+ * are the failed list. Returns null when no check failed.
  */
-export function failedCheckMap(checks: readonly CheckLike[] | undefined): Record<string, string> | null {
-  if (!Array.isArray(checks) || checks.length === 0) return null;
+export function failedCheckMap(raw: readonly unknown[] | undefined): Record<string, string> | null {
+  const checks = Array.isArray(raw) ? raw.filter(isCheck) : [];
+  if (checks.length === 0) return null;
   const entries: [string, string][] = [];
   for (const c of checks) {
     if (checkPassed(c)) continue;
     const name = checkName(c);
     if (name === null) continue;
-    const detail = resolveCheckFailure(c);
-    if (detail !== null) entries.push([name, detail]);
+    entries.push([name, resolveCheckFailure(c) ?? 'failed']);
   }
   return entries.length > 0 ? Object.fromEntries(entries) : null;
 }

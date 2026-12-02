@@ -136,13 +136,16 @@ export function headline(job: NoticeJob): string {
 
 const CLAUDE_JOBS = 8;
 const MAX_NOTICE_CHECK_FAILURES = 3;
+/** Failure lines in one notice across all its jobs; past it, the `status` line covers the rest. */
+const MAX_NOTICE_FAILURE_LINES = 12;
 
-function formatCheckFailures(failures: readonly CheckFailure[] | undefined): string[] {
+function formatCheckFailures(failures: readonly CheckFailure[] | undefined, budget: number): string[] {
   if (!failures || failures.length === 0) return [];
   const out: string[] = [];
   for (const { name, detail } of failures.slice(0, MAX_NOTICE_CHECK_FAILURES)) {
     const lines = detail.split('\n').filter((l) => l.trim() !== '');
-    if (lines.length === 0) continue;
+    // A check's detail is shown whole or not at all: a cut assertion misleads.
+    if (lines.length === 0 || out.length + lines.length > budget) continue;
     out.push(`check ${name}: ${lines[0]}`);
     for (const rest of lines.slice(1)) out.push(`| ${rest}`);
   }
@@ -164,9 +167,13 @@ export function claudeText(jobs: readonly NoticeJob[]): string {
     lines.push(`Agent Smith · ${jobs.length} jobs: ${[...shown(counts)].map(([k, n]) => `${n} ${k}`).join(', ')}`);
   }
   const listed = jobs.slice(0, CLAUDE_JOBS);
+  let budget = MAX_NOTICE_FAILURE_LINES;
   for (const job of listed) {
     lines.push(`${one ? 'Agent Smith · ' : ''}${headline(job)}`);
-    if (rejected(job)) lines.push(...formatCheckFailures(job.checks?.failures));
+    if (!rejected(job)) continue;
+    const detail = formatCheckFailures(job.checks?.failures, budget);
+    budget -= detail.length;
+    lines.push(...detail);
   }
   if (jobs.length > CLAUDE_JOBS) lines.push(`…and ${jobs.length - CLAUDE_JOBS} more; list_jobs shows them.`);
   const ids = (run: boolean) => listed.filter((j) => !!j.run === run).map((j) => (run ? j.id : j.workerId ?? j.id));

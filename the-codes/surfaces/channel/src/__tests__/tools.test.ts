@@ -496,7 +496,7 @@ test('status: concise merges identity, verdicts, timing and one report; detailed
   writeAcceptance(ctx.service.repo, 'implement-smith-1', { state: 'rejected', checks: [{ name: 'tests', ok: true }, { name: 'lint', ok: false }] } as never);
   const r = await callTool(ctx, 'status', { id: 'implement-smith-1' });
   const b = body(r);
-  assert.deepEqual(b.acceptance, { state: 'rejected', passed: ['tests'], failed: ['lint'] });
+  assert.deepEqual(b.acceptance, { state: 'rejected', passed: ['tests'], failures: { lint: 'failed' } });
   assert.equal(b.report, 'All done.'); assert.equal('latestSummary' in b, false); assert.equal('summary' in b, false, 'summary duplicating the report is dropped');
   assert.deepEqual(b.warnings, ['careful']);
   assert.equal(b.changedFileCount, 2); assert.deepEqual(b.changedFiles, ['a.ts', 'b.ts']);
@@ -534,7 +534,7 @@ test('pipeline_status: concise drops observations and repeats; detailed is the r
   const r = await callTool(ctx, 'pipeline_status', { runId: 'r1' });
   const b = body(r);
   assert.ok(text(r).length < 1_500, `concise is small: ${text(r).length}`);
-  assert.deepEqual(b.stageResults.implement, { status: 'passed', acceptance: 'failed', durationMs: 4_000, jobId: 'j1', checks: { passed: ['build'], failed: ['tests'] }, artifact: '/out/a.md', outputTail: 'y'.repeat(500) });
+  assert.deepEqual(b.stageResults.implement, { status: 'passed', acceptance: 'failed', durationMs: 4_000, jobId: 'j1', checks: { passed: ['build'], failures: { tests: 'failed' } }, artifact: '/out/a.md', outputTail: 'y'.repeat(500) });
   assert.equal(b.stageResults.review.failure, 'exit-1: boom'); assert.equal(b.durationMs, 5_000);
   assert.equal(text(r).includes('observations'), false);
   assert.deepEqual(body(await callTool(ctx, 'pipeline_status', { runId: 'r1', response_format: 'detailed' })), record);

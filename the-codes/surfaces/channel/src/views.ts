@@ -139,7 +139,9 @@ function checkVerdicts(a: AcceptanceView | null | undefined, { details = false }
   if (!a) return null;
   return compact({
     state: a.state, pending: a.pending ? true : null, running: a.pending ? a.running ?? null : null, reason: a.reason ?? null,
-    passed: names(a, true), failed: names(a, false),
+    passed: names(a, true),
+    // Detailed views key failures by check name, so a separate name list would repeat them.
+    failed: details ? null : names(a, false),
     failures: details ? failedCheckMap(a.checks) : null,
   });
 }
@@ -212,7 +214,6 @@ export function concisePipeline(r: PipelineRecord) {
       status: s.status, acceptance: s.acceptance, durationMs: s.status === 'running' ? null : s.durationMs, startedAt: s.status === 'running' ? s.startedAt : null, provider: s.status === 'running' ? s.provider : null, jobId: s.jobId,
       checks: s.verification ? compact({
         passed: s.verification.verdicts.filter(v => v.passed).map(v => v.check.name),
-        failed: s.verification.verdicts.filter(v => !v.passed).map(v => v.check.name),
         failures: failedCheckMap(s.verification.verdicts),
       }) : null,
       artifact: s.resultPath, warnings: s.warnings?.length ? s.warnings : null, failure: s.failure ? `${s.failure.code}: ${trimWords(s.failure.message, 200)}` : null,
