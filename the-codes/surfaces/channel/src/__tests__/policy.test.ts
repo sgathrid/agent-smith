@@ -354,3 +354,32 @@ test("a finished job's notice summary comes from its report, not its last runnin
   const done = (await readJob(repo, w.jobId))!;
   assert.equal(toNotice(done, 'finished', Date.now()).summary, 'No defects found.');
 });
+
+test('watch-source readJob carries concise failed check detail into buildBatch and omits it on pass', async () => {
+  const { mkdtempSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const path = await import('node:path');
+  const { JobWriter } = await import('../../../../forge/writer.ts');
+  const { writeAcceptance } = await import('../../../../forge/checks.ts');
+  const { readJob } = await import('../watch-source.ts');
+  const repo = mkdtempSync(path.join(tmpdir(), 'smith-watch-fail-'));
+  const w = new JobWriter({ repo, jobId: 'implement-smith-deadbeef', flushMs: 0 });
+  w.start({ name: 'kimi-caveat', provider: 'kimi', mode: 'implement', model: null, effort: null, cwd: repo, prompt: 'Fix it', unrestricted: true,
+    conversation: null, timeoutMs: 1000, pipeline: null, stage: null, attempt: null });
+  const at = '2026-10-03T16:40:00.000Z';
+  w.finish({ jobId: w.jobId, provider: 'kimi', ok: true, status: 'success', exitCode: 0, signal: null, response: 'Status: DONE', answerKey: 'm1',
+    durationMs: 10, startedAt: at, finishedAt: at, stateDir: '' }, 'Status: DONE');
+  writeAcceptance(repo, w.jobId, {
+    state: 'rejected',
+    checks: [
+      { name: 'typecheck', ok: true, exitCode: 0, durationMs: 5, outputTail: 'ok', blocking: true, timedOut: false, signal: null },
+      { name: 'topos', ok: false, exitCode: 1, durationMs: 50, outputTail: '', failure: '- `src/a.ts:9`: missing guard', blocking: true, timedOut: false, signal: null },
+    ],
+    at,
+  });
+  const watchable = (await readJob(repo, w.jobId, NOW))!;
+  const batch = buildBatch([cand(watchable)], NOW);
+  assert.match(batch.content!, /checks failed: topos/);
+  assert.match(batch.content!, /\ncheck topos: - `src\/a\.ts:9`: missing guard\nstatus /);
+  assert.doesNotMatch(batch.content!, /check typecheck:/);
+});

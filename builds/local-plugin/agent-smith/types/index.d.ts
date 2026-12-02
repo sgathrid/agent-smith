@@ -131,6 +131,7 @@ export interface RadarAcceptance {
   readonly running?: string;
   readonly checks: readonly {
     name: string; ok: boolean; outputTail: string;
+    failure?: string;
     reason?: string; timedOut?: boolean; signal?: string | null; skipped?: string;
   }[];
 }

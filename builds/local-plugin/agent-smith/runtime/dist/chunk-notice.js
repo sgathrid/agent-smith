@@ -1,4 +1,4 @@
-import {watch}from'node:fs';import {al as newestTeamEventAt,am as toolLabel,an as waitingOnSummary,ao as SWARM_WAIT,Z as reasonFromText,ap as checksReason}from'./chunk-normalize.js';/**
+import {watch}from'node:fs';import {an as newestTeamEventAt,ao as toolLabel,ap as waitingOnSummary,aq as SWARM_WAIT,_ as reasonFromText,ar as checksReason}from'./chunk-normalize.js';/**
  * forge/watch.ts — wake when a job's files change, instead of re-reading them on a timer.
  *
  * A worker runs in another process (the detached supervisor) and reports only through
@@ -204,6 +204,21 @@ function headline(job) {
     return parts.join(' · ');
 }
 const CLAUDE_JOBS = 8;
+const MAX_NOTICE_CHECK_FAILURES = 3;
+function formatCheckFailures(failures) {
+    if (!failures || failures.length === 0)
+        return [];
+    const out = [];
+    for (const { name, detail } of failures.slice(0, MAX_NOTICE_CHECK_FAILURES)) {
+        const lines = detail.split('\n').filter((l) => l.trim() !== '');
+        if (lines.length === 0)
+            continue;
+        out.push(`check ${name}: ${lines[0]}`);
+        for (const rest of lines.slice(1))
+            out.push(`| ${rest}`);
+    }
+    return out;
+}
 function claudeText(jobs) {
     if (jobs.length === 0)
         return '';
@@ -220,8 +235,11 @@ function claudeText(jobs) {
         lines.push(`Agent Smith · ${jobs.length} jobs: ${[...shown(counts)].map(([k, n]) => `${n} ${k}`).join(', ')}`);
     }
     const listed = jobs.slice(0, CLAUDE_JOBS);
-    for (const job of listed)
+    for (const job of listed) {
         lines.push(`${one ? 'Agent Smith · ' : ''}${headline(job)}`);
+        if (rejected(job))
+            lines.push(...formatCheckFailures(job.checks?.failures));
+    }
     if (jobs.length > CLAUDE_JOBS)
         lines.push(`…and ${jobs.length - CLAUDE_JOBS} more; list_jobs shows them.`);
     const ids = (run) => listed.filter((j) => !!j.run === run).map((j) => (run ? j.id : j.workerId ?? j.id));

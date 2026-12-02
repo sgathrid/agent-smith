@@ -318,9 +318,11 @@ prompt, joined by a blank line:
    because `buildStagePrompt` already names the source workspace and output artifact;
 3. `Context: <context>` when `spawn_job.context` or `stage.context` is set;
 4. the checks as `name: command` (with `(in cwd)` when a check has its own), noting that
-   they run automatically after the worker finishes and decide acceptance. `blocking:false` checks are listed
-   separately as information only. The service describes checks in the brief while the
-   owning supervisor (or pipeline `runner.ts`) runs them;
+   they run automatically after the worker finishes and decide acceptance, and (outside
+   `review`/`moderate`/`verify`) telling the worker not to run the full check suites itself
+   and to run only tests covering or related to its changes while iterating. `blocking:false`
+   checks are listed separately as information only. The service describes checks in the brief
+   while the owning supervisor (or pipeline `runner.ts`) runs them;
 5. the mode's guidance, when the mode is in the closed set;
 6. an evidence line: only claim what you can point to, and say what isn't verified.
 
@@ -421,9 +423,12 @@ carries `checksCanceled: true`. In production the detached supervisor owns them:
 job's `cancel` marker every 200 ms while checks run (and once before they start) and aborts
 through the same signal. There `cancel` cannot know the outcome, so it says `checksCanceled: false`
 with a `checksNote` (the request is recorded and the supervisor will stop the checks) while a
-placeholder shows checks running; `checksCanceled: true` always means something was aborted. Check output tails are capped
-at 2000 chars; default per-check timeout 60 s; `cwd` resolves against the job's cwd.
-`status` merges the sidecar (`unchecked` when absent or unreadable). Cold-started follow-up
+placeholder shows checks running; `checksCanceled: true` always means something was aborted. Check output tails are capped at 2000 chars; failed checks also store a bounded concise
+`failure` summary (`mod/hooks/check-failure.ts` `extractCheckFailure`, at most 4 lines /
+320 chars, extracted from the full 8 KB verdict streams before tail slicing). Default per-check
+timeout is 60 s; `cwd` resolves against the job's cwd.
+`status` merges the sidecar (`unchecked` when absent or unreadable) and exposes concise per-check
+`acceptance.failures` in concise mode (omitted when all checks pass and in `list_jobs`). Cold-started follow-up
 turns run their inherited or overridden checks in the new owner (supervisor) just like
 `spawn_job` (`tools.ts` does not run checks for `follow_up`). Pipeline stages use the same
 rules (`StageResult.acceptance` `passed|failed|unchecked`, reported by `pipeline_status`).
@@ -439,7 +444,10 @@ Interaction with `follow_up` and `steer`:
 
 Completion notices lead with execution status and truncate worker prose at a sentence
 or word boundary. They include provider, elapsed time, changed-file count and the
-check tally only when recorded evidence exists. A notice waits for a pending verdict up to
+check tally only when recorded evidence exists. When checks fail, the Claude-facing notice
+appends concise `check <name>: …` failure lines (capped per check and per job; stripped from
+the user-facing transcript row by `displayNoticeText`) so the orchestrator can act without
+re-running checks. A notice waits for a pending verdict up to
 the placeholder's `budgetMs` (`ACCEPTANCE_HOLD_MS` = 5 min without one). If it must fire
 first it says `… <worker> <time> · exited · checks running: <name>`, never `done`, and a
 second notice announces the verdict when it lands. One renderer, `mod/hooks/notice.ts`,

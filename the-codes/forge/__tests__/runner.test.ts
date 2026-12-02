@@ -90,6 +90,7 @@ test("a stage's context and checks reach its worker's prompt, and a same-convers
   assert.ok(view.preamble?.includes('Context: Ships in the next release.'));
   assert.ok(view.preamble?.includes('- unit: `true`'));
   assert.ok(view.preamble?.includes('These checks run automatically after you finish and decide acceptance:'));
+  assert.ok(view.preamble?.includes("Don't run the full check suites yourself; Agent Smith runs them when you finish. While iterating, run only the tests that cover or relate to your changes."));
 
   const ctx = ctxFor(r, st);
   ctx.attempt = 2;

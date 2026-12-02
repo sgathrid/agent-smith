@@ -1,4 +1,4 @@
-import {u as readManifest,e as jobFile,F as FILES,w as ownerAlive,r as readPipeline,g as cancelPipeline,A as AgentSmithReader,x as normalize,y as errMessage,P as PROVIDERS,l as findProvider,z as probeAvailability,B as writeJsonAtomic,C as writeAtomic,d as jobDir,E as SCHEMA_VERSION,G as validOwnerPid,q as isTerminalForgeStatus,H as reportFor,I as cwdFacts,J as normalizeDenials,K as deriveOrphan,L as deriveStatus,N as failureFields,R as REASONS,f as readAcceptance,O as writeAcceptance,Q as createMarker,T as withoutAnswer,W as WORKERS_DIR,U as jobsDir,V as parseWorkerIndex,p as providerNames,X as getProvider,M as MODES,a as MODE_PRESETS,D as DEFAULT_TIMEOUT_MS$1,Y as normalizeContinuationKind,i as isTerminalStatus,j as jobSummary,Z as reasonFromText,_ as fileSig,$ as JobWriter,o as isMode,a0 as effectiveUnrestricted,a1 as newJobId,a2 as newWorkerId,a3 as markAcceptancePending,a4 as humanDuration,a5 as pipeEvents,a6 as checksAbortRequested,a7 as verdictBlock,a8 as runAcceptance,a9 as senderOf,aa as taskTitle,ab as markAcceptanceSuperseded,ac as pickHead,k as isWorkerIdle,ad as compareTurnPriority,ae as computeStaleReads,af as SMITH_PAYLOAD,ag as isForgeStatus}from'./chunk-normalize.js';import {existsSync,readFileSync,mkdirSync,appendFileSync,openSync,writeSync,closeSync,unlinkSync,statSync,renameSync,linkSync,readdirSync,realpathSync,lstatSync,copyFileSync}from'node:fs';import {fork}from'node:child_process';import {fileURLToPath}from'node:url';import {setTimeout as setTimeout$1}from'node:timers/promises';import path from'node:path';import {createHash}from'node:crypto';const LAUNCH_ACK_MS = 15_000;
+import {w as readManifest,e as jobFile,F as FILES,x as ownerAlive,r as readPipeline,k as cancelPipeline,A as AgentSmithReader,y as normalize,z as errMessage,P as PROVIDERS,n as findProvider,B as probeAvailability,C as writeJsonAtomic,E as writeAtomic,d as jobDir,G as SCHEMA_VERSION,H as validOwnerPid,u as isTerminalForgeStatus,I as reportFor,J as cwdFacts,K as normalizeDenials,L as deriveOrphan,N as deriveStatus,O as failureFields,R as REASONS,g as readAcceptance,Q as writeAcceptance,T as createMarker,U as withoutAnswer,W as WORKERS_DIR,V as jobsDir,X as parseWorkerIndex,p as providerNames,Y as getProvider,M as MODES,a as MODE_PRESETS,D as DEFAULT_TIMEOUT_MS$1,Z as normalizeContinuationKind,i as isTerminalStatus,j as jobSummary,_ as reasonFromText,$ as fileSig,a0 as JobWriter,q as isMode,a1 as effectiveUnrestricted,a2 as newJobId,a3 as newWorkerId,a4 as markAcceptancePending,a5 as humanDuration,a6 as pipeEvents,a7 as checksAbortRequested,a8 as verdictBlock,a9 as runAcceptance,aa as senderOf,ab as taskTitle,ac as markAcceptanceSuperseded,ad as pickHead,l as isWorkerIdle,ae as compareTurnPriority,af as computeStaleReads,ag as SMITH_PAYLOAD,ah as isForgeStatus}from'./chunk-normalize.js';import {existsSync,readFileSync,mkdirSync,appendFileSync,openSync,writeSync,closeSync,unlinkSync,statSync,renameSync,linkSync,readdirSync,realpathSync,lstatSync,copyFileSync}from'node:fs';import {fork}from'node:child_process';import {fileURLToPath}from'node:url';import {setTimeout as setTimeout$1}from'node:timers/promises';import path from'node:path';import {createHash}from'node:crypto';const LAUNCH_ACK_MS = 15_000;
 async function launch(url, payload, onPrepared) {
     const child = fork(fileURLToPath(url), [], {
         detached: true, stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
@@ -314,14 +314,19 @@ function checkLine(check) {
 function checkLines(checks, mode) {
     const gating = checks.filter((c) => c.blocking !== false);
     const advisory = checks.filter((c) => c.blocking === false);
-    const gatingHeader = mode === 'review' || mode === 'moderate' || mode === 'verify'
+    const nonImplement = mode === 'review' || mode === 'moderate' || mode === 'verify';
+    const gatingHeader = nonImplement
         ? 'These run after you finish; report their result if you run them:'
         : 'These checks run automatically after you finish and decide acceptance:';
+    const skipSuiteNote = nonImplement
+        ? []
+        : ["Don't run the full check suites yourself; Agent Smith runs them when you finish. While iterating, run only the tests that cover or relate to your changes."];
     return [
         ...(gating.length === 0 ? [] : [gatingHeader, ...gating.map(checkLine)]),
         ...(advisory.length === 0
             ? []
             : ['These also run afterwards, for information only:', ...advisory.map(checkLine)]),
+        ...skipSuiteNote,
     ];
 }
 /** The brief, or '' when there is nothing to add. Joined to the prompt with a blank line. */

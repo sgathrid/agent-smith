@@ -67,15 +67,19 @@ function checkLine(check: BriefCheck): string {
 function checkLines(checks: readonly BriefCheck[], mode?: string): string[] {
   const gating = checks.filter((c) => c.blocking !== false);
   const advisory = checks.filter((c) => c.blocking === false);
-  const gatingHeader =
-    mode === 'review' || mode === 'moderate' || mode === 'verify'
-      ? 'These run after you finish; report their result if you run them:'
-      : 'These checks run automatically after you finish and decide acceptance:';
+  const nonImplement = mode === 'review' || mode === 'moderate' || mode === 'verify';
+  const gatingHeader = nonImplement
+    ? 'These run after you finish; report their result if you run them:'
+    : 'These checks run automatically after you finish and decide acceptance:';
+  const skipSuiteNote = nonImplement
+    ? []
+    : ["Don't run the full check suites yourself; Agent Smith runs them when you finish. While iterating, run only the tests that cover or relate to your changes."];
   return [
     ...(gating.length === 0 ? [] : [gatingHeader, ...gating.map(checkLine)]),
     ...(advisory.length === 0
       ? []
       : ['These also run afterwards, for information only:', ...advisory.map(checkLine)]),
+    ...skipSuiteNote,
   ];
 }
 
