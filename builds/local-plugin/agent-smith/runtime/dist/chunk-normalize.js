@@ -8400,6 +8400,292 @@ async function runChecks(checks, options = {}) {
         durationMs: (options.now ?? Date.now)() - started,
         incomplete: present.some((v) => v.skipped !== undefined && (options.blockOnUnconfigured === true ? v.blocking : true)),
     };
+}/**
+ * Pure, dependency-free check failure extraction and summary helpers.
+ *
+ * Single source of truth shared by forge/checks.ts (extraction from full 8KB
+ * verdict streams), mod/hooks/notice.ts (mod completion notices),
+ * channel/src/watch-source.ts (hook completion notices), and
+ * channel/src/views.ts (concise status / pipeline_status).
+ */
+const CHECK_FAILURE_MAX_LINES = 4;
+const CHECK_FAILURE_MAX_CHARS = 320;
+const CHECK_FAILURE_LINE_MAX_CHARS = 200;
+const TRUNCATION_MARKER_RE = /^\[\.\.\.\d+ earlier bytes omitted\.\.\.\]$/;
+const WRAPPER_NOISE_RE = /^(?:npm\s+(?:error|ERR!|warn|notice)\b|ELIFECYCLE\b|error Command failed with exit code\b|exit status \d+\b|✗\s+\S+(?:\s+\S+)?\s+failed\s*\([^)]+\)\s*$|Found \d+ errors?\b)/i;
+const PASS_OR_INFO_RE = /^(?:✔\s|\(pass\)\s|ok\s+\d+\b|PASS\s+|ℹ\s*(?:tests|suites|pass|cancelled|skipped|todo|duration_ms)\b)/;
+const BLOCKING_HEADING_RE = /^(?:[-*+]\s+)?(?:#{1,6}\s+|\*\*)blocking\b/i;
+const BLOCKING_EMPTY_RE = /(?:\b(?:0|no|none)\s+blocking\b|blocking(?:\s*\(\s*0\s*\))?\s*[:*]*\s*(?:none|0)?\s*$)/i;
+const SECTION_BOUNDARY_RE = /^(?:#{1,6}\s|\*\*[^*]+\*\*:?\s*$|---+|\*\*\*+|___+)$/;
+const NODE_FAIL_SUMMARY_RE = /^✖ failing tests:$/;
+const TEST_FAIL_RE = /^(?:[✖✘×]\s|\(fail\)\s|not ok\s+\d+\b|FAIL\s+|FAILED\s+|---\s*FAIL:\s+|thread\s+'.+'\s+panicked\b)/;
+const TEST_DETAIL_RE = /^(?:AssertionError|Error|TypeError|ReferenceError|SyntaxError|RangeError|Expected|Received|Actual|left:|right:|assertion\b|[-+]\s|['"`0-9].*\s[!=]==?\s)/i;
+const STACK_FRAME_RE = /^at\s+/;
+const ERROR_LINE_RE = /(?:^|\s)(?:error(?:\[[A-Z0-9]+\]|\s+TS\d+)?\s*:|(?:Assertion|Type|Reference|Syntax|Range|Eval|URI)?Error(?:\s*\[[A-Z0-9_]+\])?\s*:|panic:|fatal:)/;
+function clipLine(line, max) {
+    if (line.length <= max)
+        return line;
+    let cut = line.slice(0, Math.max(0, max - 1));
+    if (/[\ud800-\udbff]$/.test(cut))
+        cut = cut.slice(0, -1);
+    const space = cut.lastIndexOf(' ');
+    const trimmed = (space >= Math.floor(max * 0.6) ? cut.slice(0, space) : cut).trimEnd();
+    return `${trimmed}…`;
+}
+function capLines(rawLines, maxLines = CHECK_FAILURE_MAX_LINES, maxChars = CHECK_FAILURE_MAX_CHARS) {
+    const nonEmpty = rawLines.map((l) => l.trim()).filter((l) => l !== '');
+    if (nonEmpty.length === 0)
+        return null;
+    const out = [];
+    let used = 0;
+    for (const line of nonEmpty) {
+        if (out.length >= maxLines)
+            break;
+        const sep = out.length === 0 ? 0 : 1;
+        const remaining = maxChars - used - sep;
+        if (remaining < 16)
+            break;
+        const clipped = clipLine(line, Math.min(CHECK_FAILURE_LINE_MAX_CHARS, remaining));
+        out.push(clipped);
+        used += sep + clipped.length;
+    }
+    return out.length > 0 ? out.join('\n') : null;
+}
+function cleanLines(raw) {
+    return sanitizeText(raw)
+        .split('\n')
+        .map((line) => line.trimEnd())
+        .filter((line) => !TRUNCATION_MARKER_RE.test(line.trim()));
+}
+function inlineBlockingText(line) {
+    const after = line.replace(BLOCKING_HEADING_RE, '').replace(/^[*: ]*(?:\(\d+\))?[*: ]*/, '').trim();
+    return /^(?:none|0|findings?)$/i.test(after) ? '' : after;
+}
+/**
+ * Extract findings from a markdown `**Blocking**` / `### Blocking` section
+ * (e.g. Topos PR recap). Drops bare heading chrome when bullet/body lines follow.
+ */
+function extractBlockingSection(lines) {
+    for (let i = 0; i < lines.length; i++) {
+        const trimmed = lines[i].trim();
+        if (!BLOCKING_HEADING_RE.test(trimmed))
+            continue;
+        if (/\b(?:0|no|none)\s+blocking\b/i.test(trimmed) || /blocking(?:\s*\(\s*0\s*\))?\s*[:*]*\s*(?:none|0)\s*$/i.test(trimmed)) {
+            continue;
+        }
+        const inline = inlineBlockingText(trimmed);
+        const body = [];
+        for (let j = i + 1; j < lines.length && body.length < CHECK_FAILURE_MAX_LINES; j++) {
+            const next = lines[j].trim();
+            if (next === '') {
+                if (body.length > 0)
+                    break;
+                continue;
+            }
+            if (SECTION_BOUNDARY_RE.test(next) && !BLOCKING_HEADING_RE.test(next))
+                break;
+            body.push(next);
+        }
+        if (body.length > 0)
+            return inline ? [inline, ...body].slice(0, CHECK_FAILURE_MAX_LINES) : body;
+        if (inline && !BLOCKING_EMPTY_RE.test(trimmed))
+            return [inline];
+    }
+    return null;
+}
+/**
+ * Extract the failing test name and its assertion/error lines from common test
+ * runners (node:test, vitest, jest, pytest, cargo test, go test, plugin test).
+ */
+function extractTestFailure(lines) {
+    const summaryIdx = lines.findIndex((l) => NODE_FAIL_SUMMARY_RE.test(l.trim()));
+    const scope = summaryIdx >= 0 ? lines.slice(summaryIdx + 1) : lines;
+    // Multiple single-line FAILED / not ok entries (e.g. pytest summary)
+    const failedLines = scope
+        .map((l) => l.trim())
+        .filter((t) => /^(?:FAILED\s+|not ok\s+\d+\b)/.test(t));
+    if (failedLines.length > 1)
+        return failedLines.slice(0, CHECK_FAILURE_MAX_LINES);
+    for (let i = 0; i < scope.length; i++) {
+        const trimmed = scope[i].trim();
+        if (!TEST_FAIL_RE.test(trimmed) || NODE_FAIL_SUMMARY_RE.test(trimmed) || WRAPPER_NOISE_RE.test(trimmed))
+            continue;
+        const collected = [trimmed];
+        let hasMessage = false;
+        for (let j = i + 1; j < scope.length && collected.length < CHECK_FAILURE_MAX_LINES; j++) {
+            const nextRaw = scope[j];
+            const next = nextRaw.trim();
+            if (next === '') {
+                // Node assert.equal inserts one blank line before the actual/expected diff.
+                const peekRaw = scope[j + 1];
+                const peek = peekRaw?.trim() ?? '';
+                if (peek !== '' && !STACK_FRAME_RE.test(peek) && (/^\s/.test(peekRaw) || TEST_DETAIL_RE.test(peek))) {
+                    continue;
+                }
+                if (hasMessage)
+                    break;
+                continue;
+            }
+            if (PASS_OR_INFO_RE.test(next) || WRAPPER_NOISE_RE.test(next))
+                break;
+            if (STACK_FRAME_RE.test(next)) {
+                if (hasMessage)
+                    break;
+                collected.push(next);
+                break;
+            }
+            if (TEST_FAIL_RE.test(next) || /^\s/.test(nextRaw) || TEST_DETAIL_RE.test(next)) {
+                collected.push(next);
+                hasMessage = true;
+            }
+            else {
+                break;
+            }
+        }
+        return collected;
+    }
+    return null;
+}
+/** Extract compiler, linter, or runtime error lines while skipping wrapper noise. */
+function extractErrorLines(lines) {
+    const collected = [];
+    for (let i = 0; i < lines.length && collected.length < CHECK_FAILURE_MAX_LINES; i++) {
+        const trimmed = lines[i].trim();
+        if (trimmed === '' || WRAPPER_NOISE_RE.test(trimmed) || PASS_OR_INFO_RE.test(trimmed))
+            continue;
+        if (!ERROR_LINE_RE.test(trimmed))
+            continue;
+        collected.push(trimmed);
+        const next = lines[i + 1]?.trim() ?? '';
+        if (collected.length < CHECK_FAILURE_MAX_LINES && /^-->\s/.test(next)) {
+            collected.push(next);
+            i++;
+        }
+    }
+    return collected.length > 0 ? collected : null;
+}
+/** Fallback: last few non-noise lines when no structured failure pattern matches. */
+function extractTailFallback(lines) {
+    const meaningful = lines
+        .map((l) => l.trim())
+        .filter((t) => t !== '' && !PASS_OR_INFO_RE.test(t) && !WRAPPER_NOISE_RE.test(t));
+    if (meaningful.length > 0)
+        return meaningful.slice(-CHECK_FAILURE_MAX_LINES);
+    const nonEmpty = lines.map((l) => l.trim()).filter((t) => t !== '');
+    return nonEmpty.length > 0 ? nonEmpty.slice(-CHECK_FAILURE_MAX_LINES) : null;
+}
+function fallbackReason(input) {
+    if (input.timedOut === true)
+        return 'timed out';
+    if (typeof input.signal === 'string' && input.signal.trim() !== '')
+        return `killed by ${input.signal.trim()}`;
+    if (typeof input.reason === 'string' && input.reason.trim() !== '') {
+        return capLines([sanitizeText(input.reason)], 1);
+    }
+    if (typeof input.exitCode === 'number' && Number.isFinite(input.exitCode)) {
+        return `exit ${input.exitCode}`;
+    }
+    return null;
+}
+/**
+ * Extract the concise failure reason (at most 4 lines / 320 chars) from a
+ * failed check verdict or acceptance check record. Returns null when no
+ * failure evidence is present.
+ */
+function extractCheckFailure(input) {
+    if (typeof input.skipped === 'string' && input.skipped.trim() !== '') {
+        const why = typeof input.reason === 'string' && input.reason.trim() !== ''
+            ? sanitizeText(input.reason)
+            : `skipped: ${input.skipped.trim()}`;
+        return capLines([why], 1);
+    }
+    const rawOutput = input.stdoutTail !== undefined || input.stderrTail !== undefined
+        ? [input.stdoutTail ?? '', input.stderrTail ?? ''].filter((s) => s !== '').join('\n')
+        : (input.outputTail ?? '');
+    const lines = rawOutput === '' ? [] : cleanLines(rawOutput);
+    const extracted = lines.length === 0
+        ? null
+        : extractBlockingSection(lines)
+            ?? extractTestFailure(lines)
+            ?? extractErrorLines(lines)
+            ?? extractTailFallback(lines);
+    if (input.timedOut === true) {
+        if (extracted === null)
+            return 'timed out';
+        const hasTimeout = extracted.some((l) => /timed? ?out/i.test(l));
+        return capLines(hasTimeout ? extracted : ['timed out', ...extracted]);
+    }
+    if (extracted !== null)
+        return capLines(extracted);
+    return fallbackReason(input);
+}
+/**
+ * Resolve the concise failure detail for a failed check: use its stored
+ * `failure` field (extracted from full 8KB streams at check time) when
+ * present, otherwise extract it from the check's tails/metadata.
+ */
+function resolveCheckFailure(check) {
+    if (typeof check.failure === 'string') {
+        const stored = capLines(cleanLines(check.failure));
+        if (stored !== null)
+            return stored;
+    }
+    return extractCheckFailure(check);
+}
+function checkName(c) {
+    const n = typeof c.name === 'string' ? c.name : c.check?.name;
+    return typeof n === 'string' && n !== '' ? n : null;
+}
+function checkPassed(c) {
+    return c.ok === true || c.passed === true;
+}
+/**
+ * Single builder for notice check tallies and concise failure details, shared
+ * by the mod announcer (`notice.ts`) and hook announcer (`watch-source.ts`).
+ */
+function summarizeNoticeChecks(checks) {
+    if (!Array.isArray(checks) || checks.length === 0)
+        return null;
+    const passed = checks.filter(checkPassed).length;
+    const failed = [];
+    const failures = [];
+    for (const c of checks) {
+        if (checkPassed(c))
+            continue;
+        const name = checkName(c);
+        if (name === null)
+            continue;
+        failed.push(name);
+        const detail = resolveCheckFailure(c);
+        if (detail !== null)
+            failures.push({ name, detail });
+    }
+    return {
+        passed,
+        total: checks.length,
+        failed,
+        ...(failures.length > 0 ? { failures } : {}),
+    };
+}
+/**
+ * Map of failed check name → concise failure detail, for concise `status` and
+ * `pipeline_status` views. Returns null when no failed check has detail.
+ */
+function failedCheckMap(checks) {
+    if (!Array.isArray(checks) || checks.length === 0)
+        return null;
+    const entries = [];
+    for (const c of checks) {
+        if (checkPassed(c))
+            continue;
+        const name = checkName(c);
+        if (name === null)
+            continue;
+        const detail = resolveCheckFailure(c);
+        if (detail !== null)
+            entries.push([name, detail]);
+    }
+    return entries.length > 0 ? Object.fromEntries(entries) : null;
 }const ACCEPTANCE_FILE = 'acceptance.json';
 const DEFAULT_CHECK_TIMEOUT_MS = 60_000;
 const ACCEPTANCE_GRACE_MS = 30_000;
@@ -8412,13 +8698,17 @@ function pendingAcceptance(checks) {
     return { state: 'unchecked', checks: [], pending: true, ...(checks?.length ? { budgetMs: acceptanceBudgetMs(checks) } : {}) };
 }
 function acceptanceChecksFromReport(report) {
-    return report.verdicts.map((v) => ({
-        name: v.check.name, ok: v.passed, exitCode: v.exitCode, durationMs: v.durationMs, blocking: v.blocking,
-        timedOut: v.timedOut, signal: v.signal,
-        ...(v.skipped === undefined ? {} : { skipped: v.skipped }),
-        ...(v.reason === undefined ? {} : { reason: v.reason }),
-        outputTail: `${v.stdoutTail}${v.stderrTail === '' ? '' : `\n${v.stderrTail}`}`.slice(-2e3),
-    }));
+    return report.verdicts.map((v) => {
+        const failure = v.passed ? null : extractCheckFailure(v);
+        return {
+            name: v.check.name, ok: v.passed, exitCode: v.exitCode, durationMs: v.durationMs, blocking: v.blocking,
+            timedOut: v.timedOut, signal: v.signal,
+            ...(v.skipped === undefined ? {} : { skipped: v.skipped }),
+            ...(v.reason === undefined ? {} : { reason: v.reason }),
+            ...(failure === null ? {} : { failure }),
+            outputTail: `${v.stdoutTail}${v.stderrTail === '' ? '' : `\n${v.stderrTail}`}`.slice(-2e3),
+        };
+    });
 }
 function acceptanceState(checks) {
     return checks.some((check) => check.blocking && !check.ok) ? 'rejected' : 'accepted';
@@ -9719,4 +10009,4 @@ function asUsage(v) {
 /** Normalize a raw agent-smith job snapshot. */
 function normalize(raw) {
     return smithNormalizer(raw);
-}export{JobWriter as $,AgentSmithReader as A,writeJsonAtomic as B,writeAtomic as C,DEFAULT_TIMEOUT_MS as D,SCHEMA_VERSION as E,FILES as F,validOwnerPid as G,reportFor as H,cwdFacts as I,normalizeDenials as J,deriveOrphan as K,deriveStatus as L,MODES as M,failureFields as N,writeAcceptance as O,PROVIDERS as P,createMarker as Q,REASONS as R,STAGE_PROMPTS as S,withoutAnswer as T,jobsDir as U,parseWorkerIndex as V,WORKERS_DIR as W,getProvider as X,normalizeContinuationKind as Y,reasonFromText as Z,fileSig as _,MODE_PRESETS as a,effectiveUnrestricted as a0,newJobId$1 as a1,newWorkerId as a2,markAcceptancePending as a3,humanDuration as a4,pipeEvents as a5,checksAbortRequested as a6,verdictBlock as a7,runAcceptance as a8,senderOf as a9,taskTitle as aa,markAcceptanceSuperseded as ab,pickHead as ac,compareTurnPriority as ad,computeStaleReads as ae,SMITH_PAYLOAD as af,isForgeStatus as ag,noticeReason as ah,readJsonSafe as ai,pipelineRecordPath as aj,workerIndexPath as ak,newestTeamEventAt as al,toolLabel as am,waitingOnSummary as an,SWARM_WAIT as ao,checksReason as ap,inheritContinuedProviders as b,classify as c,jobDir as d,jobFile as e,readAcceptance as f,cancelPipeline as g,hasTeam as h,isTerminalStatus as i,jobSummary as j,isWorkerIdle as k,findProvider as l,missingPipelineError as m,effectiveDefaultUnrestricted as n,isMode as o,providerNames as p,isTerminalForgeStatus as q,readPipeline as r,startPipeline as s,teamCounts as t,readManifest as u,validateSpec as v,ownerAlive as w,normalize as x,errMessage as y,probeAvailability as z};
+}export{fileSig as $,AgentSmithReader as A,probeAvailability as B,writeJsonAtomic as C,DEFAULT_TIMEOUT_MS as D,writeAtomic as E,FILES as F,SCHEMA_VERSION as G,validOwnerPid as H,reportFor as I,cwdFacts as J,normalizeDenials as K,deriveOrphan as L,MODES as M,deriveStatus as N,failureFields as O,PROVIDERS as P,writeAcceptance as Q,REASONS as R,STAGE_PROMPTS as S,createMarker as T,withoutAnswer as U,jobsDir as V,WORKERS_DIR as W,parseWorkerIndex as X,getProvider as Y,normalizeContinuationKind as Z,reasonFromText as _,MODE_PRESETS as a,JobWriter as a0,effectiveUnrestricted as a1,newJobId$1 as a2,newWorkerId as a3,markAcceptancePending as a4,humanDuration as a5,pipeEvents as a6,checksAbortRequested as a7,verdictBlock as a8,runAcceptance as a9,senderOf as aa,taskTitle as ab,markAcceptanceSuperseded as ac,pickHead as ad,compareTurnPriority as ae,computeStaleReads as af,SMITH_PAYLOAD as ag,isForgeStatus as ah,noticeReason as ai,readJsonSafe as aj,pipelineRecordPath as ak,summarizeNoticeChecks as al,workerIndexPath as am,newestTeamEventAt as an,toolLabel as ao,waitingOnSummary as ap,SWARM_WAIT as aq,checksReason as ar,inheritContinuedProviders as b,classify as c,jobDir as d,jobFile as e,failedCheckMap as f,readAcceptance as g,hasTeam as h,isTerminalStatus as i,jobSummary as j,cancelPipeline as k,isWorkerIdle as l,missingPipelineError as m,findProvider as n,effectiveDefaultUnrestricted as o,providerNames as p,isMode as q,readPipeline as r,startPipeline as s,teamCounts as t,isTerminalForgeStatus as u,validateSpec as v,readManifest as w,ownerAlive as x,normalize as y,errMessage as z};

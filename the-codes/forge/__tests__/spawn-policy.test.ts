@@ -155,6 +155,7 @@ test('the brief names the workspace, context and checks when given', async () =>
   assert.ok(sent.includes('These checks run automatically after you finish and decide acceptance:'));
   assert.ok(sent.includes('- tests: `npm test`'));
   assert.ok(sent.includes('for information only:\n- lint: `npm run lint` (in pkg)'), 'a non-blocking check is not presented as the bar');
+  assert.ok(sent.includes("Don't run the full check suites yourself; Agent Smith runs them when you finish. While iterating, run only the tests that cover or relate to your changes."));
   assert.ok(sent.includes(MODE_PRESETS.implement.guidance));
   assert.match(sent, /Only claim what you can point to/);
   assert.ok(sent.endsWith('\n\nadd the flag'));
@@ -199,24 +200,32 @@ test('a pipeline stage brief leaves the workspace line to the stage prompt', asy
 
 test('workspace, checks, and closing lines vary by mode as specified', () => {
   const checks = [{ name: 'unit', command: 'npm test' }];
+  const skipSuites = "Don't run the full check suites yourself; Agent Smith runs them when you finish. While iterating, run only the tests that cover or relate to your changes.";
   const impl = buildBrief({ mode: 'implement', preset: MODE_PRESETS.implement, cwd: '/w', checks });
   assert.ok(impl.includes('Workspace: /w. Make changes only inside it; edits elsewhere go unreviewed.'));
   assert.ok(impl.includes('These checks run automatically after you finish and decide acceptance:'));
+  assert.ok(impl.includes(skipSuites));
   assert.ok(impl.includes('Start your report with `Status: DONE`, `Status: DONE_WITH_CONCERNS` or `Status: BLOCKED`.'));
+
+  const implNoChecks = buildBrief({ mode: 'implement', preset: MODE_PRESETS.implement, cwd: '/w' });
+  assert.equal(implNoChecks.includes(skipSuites), false, 'do not mention full check suites when no checks are attached');
 
   const rev = buildBrief({ mode: 'review', preset: MODE_PRESETS.review, cwd: '/w', checks });
   assert.ok(rev.includes('\nWorkspace: /w.\n'));
   assert.equal(rev.includes('Make changes only inside it'), false);
   assert.ok(rev.includes('These run after you finish; report their result if you run them:'));
+  assert.equal(rev.includes(skipSuites), false);
 
   const mod = buildBrief({ mode: 'moderate', preset: MODE_PRESETS.moderate, cwd: '/w', checks });
   assert.ok(mod.includes('\nWorkspace: /w.\n'));
   assert.equal(mod.includes('Make changes only inside it'), false);
   assert.ok(mod.includes('These run after you finish; report their result if you run them:'));
+  assert.equal(mod.includes(skipSuites), false);
 
   const ver = buildBrief({ mode: 'verify', preset: MODE_PRESETS.verify, cwd: '/w', checks });
   assert.ok(ver.includes('Workspace: /w. Make changes only inside it; edits elsewhere go unreviewed.'));
   assert.ok(ver.includes('These run after you finish; report their result if you run them:'));
+  assert.equal(ver.includes(skipSuites), false);
 });
 
 test('already-dirty files line is capped at 20, omitted on resume/pipeline, and added before provider spawn', async () => {

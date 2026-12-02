@@ -1,4 +1,5 @@
 import type { ContinuationKind } from '../../mod/hooks/turns.ts';
+import type { NoticeChecks } from '../../mod/hooks/check-failure.ts';
 import { type NoticeJob, claudeText } from '../../mod/hooks/notice.ts';
 import { noticeReason } from '../../mod/hooks/reasons.ts';
 
@@ -21,7 +22,7 @@ export interface WatchableJob {
   readonly outcome?: string;
   readonly failureReason?: string | null;
   readonly failureDetail?: string | null;
-  readonly checks?: { readonly passed: number; readonly total: number; readonly failed?: readonly string[] } | null;
+  readonly checks?: NoticeChecks | null;
   readonly checksRunning?: string | true;
   readonly acceptancePending?: boolean;
   readonly status: WatchStatus;

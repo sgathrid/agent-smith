@@ -126,3 +126,29 @@ test('aborting running checks records unchecked, checks canceled', async () => {
   const r = await run;
   assert.equal(r.state, 'unchecked'); assert.equal(r.reason, 'checks canceled'); assert.deepEqual(r.checks, []);
 });
+
+test('evaluateAcceptance persists concise failure from full verdict output (even past 2KB tail) and omits it on pass', async () => {
+  const baseDir = tmpdir();
+  const script = [
+    'console.log("**Blocking**");',
+    'console.log("- \\x60src/a.ts:12\\x60: missing null guard");',
+    'console.log("");',
+    'console.log("**Notes**");',
+    'console.log("x".repeat(3000));',
+    'process.exit(1);',
+  ].join(' ');
+  const res = await evaluateAcceptance({
+    succeeded: true,
+    baseDir,
+    checks: [
+      { name: 'ok', command: 'true' },
+      { name: 'topos', command: `node -e ${JSON.stringify(script)}` },
+    ],
+  });
+  assert.equal(res.state, 'rejected');
+  const okCheck = res.checks.find((c) => c.name === 'ok')!;
+  const toposCheck = res.checks.find((c) => c.name === 'topos')!;
+  assert.equal('failure' in okCheck, false, 'passing checks carry no failure detail');
+  assert.equal(toposCheck.failure, '- `src/a.ts:12`: missing null guard');
+  assert.equal(toposCheck.outputTail.includes('missing null guard'), false, 'outputTail was sliced to last 2KB');
+});

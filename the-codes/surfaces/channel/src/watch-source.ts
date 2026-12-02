@@ -6,6 +6,7 @@ import type { ObservedJob } from '../../../harness/types.ts';
 import { isTerminalForgeStatus } from '../../../forge/format.ts';
 import { readAcceptance } from '../../../forge/checks.ts';
 import { livenessOf, type Liveness } from '../../mod/hooks/stale.ts';
+import { summarizeNoticeChecks, type CheckLike } from '../../mod/hooks/check-failure.ts';
 import { ACCEPTANCE_HOLD_MS, droppedMessageQuote, pipelineOutcome } from '../../mod/hooks/notice.ts';
 import { normalizeContinuationKind, type ContinuationKind } from '../../mod/hooks/turns.ts';
 import { jobSummary } from '../../mod/hooks/text.ts';
@@ -64,12 +65,8 @@ async function readOne(cwd: string, jobId: string, now: number): Promise<Watchab
 
   const warned = observed.warnings.length > 0;
   const raw = observed.raw;
-  const acceptance = readAcceptance(cwd, observed.jobId) as PendingAcceptance & { checks?: readonly { ok?: unknown; name?: unknown }[] };
-  const checks = Array.isArray(acceptance.checks) && acceptance.checks.length > 0
-    ? {
-      passed: acceptance.checks.filter((c) => c?.ok === true).length, total: acceptance.checks.length,
-      failed: acceptance.checks.flatMap((c) => (c?.ok !== true && typeof c?.name === 'string' ? [c.name] : [])),
-    } : null;
+  const acceptance = readAcceptance(cwd, observed.jobId) as PendingAcceptance & { checks?: readonly CheckLike[] };
+  const checks = summarizeNoticeChecks(acceptance.checks);
 
   const continuedFrom = typeof raw['continuedFrom'] === 'string' && raw['continuedFrom'] !== '' ? raw['continuedFrom'] : null;
   const continuationKind: ContinuationKind | null =

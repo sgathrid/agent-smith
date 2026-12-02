@@ -1,4 +1,5 @@
 import { STEER_NOT_APPLIED_RE, checksReason, noticeReason, reasonFromText } from './reasons.ts';
+import { summarizeNoticeChecks, type CheckFailure, type CheckLike, type NoticeChecks } from './check-failure.ts';
 import { durationWords } from './clock.ts';
 import { isTerminal } from './format.ts';
 import { STALL_GRACE_MS } from './stale.ts';
@@ -31,7 +32,7 @@ export interface NoticeRow {
   readonly warnings?: readonly { readonly code: string; readonly message?: string }[] | null;
   readonly pipeline?: string | null;
   readonly staleReads?: readonly string[] | null;
-  readonly acceptance?: { readonly pending?: boolean; readonly budgetMs?: number; readonly running?: string; readonly checks: readonly { readonly ok: boolean; readonly name?: string }[] };
+  readonly acceptance?: { readonly pending?: boolean; readonly budgetMs?: number; readonly running?: string; readonly checks: readonly CheckLike[] };
   readonly liveness?: { readonly state: string; readonly silentForMs: number; readonly since: number | null; readonly tool?: string; readonly waitingOn?: string } | null;
 }
 
@@ -48,7 +49,7 @@ export interface NoticeJob {
   readonly role?: string | null;
   readonly durationMs?: number | null;
   readonly changedFiles?: number | null;
-  readonly checks?: { readonly passed: number; readonly total: number; readonly failed?: readonly string[] } | null;
+  readonly checks?: NoticeChecks | null;
   readonly reason?: string | null;
   readonly summary?: string | null;
   readonly staleReads?: readonly string[] | null;
@@ -134,6 +135,19 @@ export function headline(job: NoticeJob): string {
 }
 
 const CLAUDE_JOBS = 8;
+const MAX_NOTICE_CHECK_FAILURES = 3;
+
+function formatCheckFailures(failures: readonly CheckFailure[] | undefined): string[] {
+  if (!failures || failures.length === 0) return [];
+  const out: string[] = [];
+  for (const { name, detail } of failures.slice(0, MAX_NOTICE_CHECK_FAILURES)) {
+    const lines = detail.split('\n').filter((l) => l.trim() !== '');
+    if (lines.length === 0) continue;
+    out.push(`check ${name}: ${lines[0]}`);
+    for (const rest of lines.slice(1)) out.push(`| ${rest}`);
+  }
+  return out;
+}
 
 export function claudeText(jobs: readonly NoticeJob[]): string {
   if (jobs.length === 0) return '';
@@ -150,7 +164,10 @@ export function claudeText(jobs: readonly NoticeJob[]): string {
     lines.push(`Agent Smith · ${jobs.length} jobs: ${[...shown(counts)].map(([k, n]) => `${n} ${k}`).join(', ')}`);
   }
   const listed = jobs.slice(0, CLAUDE_JOBS);
-  for (const job of listed) lines.push(`${one ? 'Agent Smith · ' : ''}${headline(job)}`);
+  for (const job of listed) {
+    lines.push(`${one ? 'Agent Smith · ' : ''}${headline(job)}`);
+    if (rejected(job)) lines.push(...formatCheckFailures(job.checks?.failures));
+  }
   if (jobs.length > CLAUDE_JOBS) lines.push(`…and ${jobs.length - CLAUDE_JOBS} more; list_jobs shows them.`);
   const ids = (run: boolean) => listed.filter((j) => !!j.run === run).map((j) => (run ? j.id : j.workerId ?? j.id));
   if (ids(false).length > 0) lines.push(`status ${ids(false).join(', ')}`);
@@ -172,13 +189,13 @@ const HOST_FRAME = [
   /^This is how Claude Code surfaces (?:a prompt|prompts) a plugin submits\b/,
 ];
 
-const READ_LINE = /^(?:status|pipeline_status) /;
+const CLAUDE_ONLY_LINE = /^(?:(?:status|pipeline_status) |check |\| )/;
 
 export function displayNoticeText(text: string): string {
   const lines = text
     .split('\n')
     .map((line) => line.trim())
-    .filter((line) => !HOST_FRAME.some((re) => re.test(line)) && !READ_LINE.test(line))
+    .filter((line) => !HOST_FRAME.some((re) => re.test(line)) && !CLAUDE_ONLY_LINE.test(line))
     .filter((line) => line.length > 0);
   return lines.length > 0 ? lines.join('\n') : text;
 }
@@ -381,9 +398,7 @@ export function noticeFromRadar(job: NoticeRow, kind: NoticeKind, now: number): 
     id: job.id, ...(job.workerId ? { workerId: job.workerId } : {}), kind, name: job.name, provider: job.provider, role: job.role,
     durationMs: span,
     changedFiles: job.changedFileCount ?? null,
-    checks: checks.length > 0
-      ? { passed: checks.filter((c) => c.ok).length, total: checks.length, failed: checks.filter((c) => !c.ok).flatMap((c) => (c.name ? [c.name] : [])) }
-      : null,
+    checks: summarizeNoticeChecks(checks),
     reason: kind === 'failed' ? noticeReason(job.failureReason, job.failureDetail) : null,
     summary: job.summarySource === 'worker' ? job.latestSummary ?? null : null,
     ...(job.staleReads && job.staleReads.length > 0 ? { staleReads: job.staleReads } : {}),

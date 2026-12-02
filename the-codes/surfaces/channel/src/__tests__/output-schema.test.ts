@@ -104,6 +104,13 @@ test('status validates concise and detailed, for every lifecycle, with wait_ms a
   }
   const waited = assertValid('status', await callTool({ ...ctx, pollMs: 1 }, 'status', { id: 'job-2', wait_ms: 5 }), 'status wait_ms');
   assert.deepEqual([waited.waited, waited.stillRunning], [true, true]);
+
+  // Concise status exposes per-check failures when a check fails, and omits failures when all pass.
+  const rejectedStatus = assertValid('status', await callTool(ctx, 'status', { id: 'job-1', response_format: 'concise' }), 'status concise failure detail');
+  assert.deepEqual((rejectedStatus.acceptance as Record<string, unknown>).failures, { lint: 'bad' });
+  writeAcceptance(repo, 'job-3', { state: 'accepted', checks: [{ name: 'tests', ok: true, exitCode: 0, durationMs: 5, outputTail: 'all ok', blocking: true, timedOut: false, signal: null }], at: '2026-10-11T09:06:00.000Z' });
+  const acceptedStatus = assertValid('status', await callTool(ctx, 'status', { id: 'job-3', response_format: 'concise' }), 'status concise all pass');
+  assert.equal('failures' in (acceptedStatus.acceptance as Record<string, unknown>), false);
 });
 
 test('list_jobs validates concise (bare and cut) and detailed', async () => {

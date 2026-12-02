@@ -1,4 +1,4 @@
-import path from'node:path';import {fileURLToPath}from'node:url';import {ah as noticeReason,ai as readJsonSafe,aj as pipelineRecordPath,A as AgentSmithReader,x as normalize,f as readAcceptance,Y as normalizeContinuationKind,q as isTerminalForgeStatus,j as jobSummary,W as WORKERS_DIR,k as isWorkerIdle,U as jobsDir,d as jobDir,ac as pickHead,ak as workerIndexPath,V as parseWorkerIndex}from'./chunk-normalize.js';import {a as claudeText,d as droppedMessageQuote,b as pipelineOutcome,A as ACCEPTANCE_HOLD_MS,l as livenessOf,w as waitForChange}from'./chunk-notice.js';function pushKindFor(job) {
+import path from'node:path';import {fileURLToPath}from'node:url';import {ai as noticeReason,aj as readJsonSafe,ak as pipelineRecordPath,A as AgentSmithReader,y as normalize,g as readAcceptance,al as summarizeNoticeChecks,Z as normalizeContinuationKind,u as isTerminalForgeStatus,j as jobSummary,W as WORKERS_DIR,l as isWorkerIdle,V as jobsDir,d as jobDir,ad as pickHead,am as workerIndexPath,X as parseWorkerIndex}from'./chunk-normalize.js';import {a as claudeText,d as droppedMessageQuote,b as pipelineOutcome,A as ACCEPTANCE_HOLD_MS,l as livenessOf,w as waitForChange}from'./chunk-notice.js';function pushKindFor(job) {
     switch (job.status) {
         case 'succeeded':
             return 'finished';
@@ -122,11 +122,7 @@ async function readOne(cwd, jobId, now) {
     const warned = observed.warnings.length > 0;
     const raw = observed.raw;
     const acceptance = readAcceptance(cwd, observed.jobId);
-    const checks = Array.isArray(acceptance.checks) && acceptance.checks.length > 0
-        ? {
-            passed: acceptance.checks.filter((c) => c?.ok === true).length, total: acceptance.checks.length,
-            failed: acceptance.checks.flatMap((c) => (c?.ok !== true && typeof c?.name === 'string' ? [c.name] : [])),
-        } : null;
+    const checks = summarizeNoticeChecks(acceptance.checks);
     const continuedFrom = typeof raw['continuedFrom'] === 'string' && raw['continuedFrom'] !== '' ? raw['continuedFrom'] : null;
     const continuationKind = normalizeContinuationKind(raw['continuationKind']) ?? (continuedFrom !== null ? 'follow-up' : null);
     const dropped = observed.warnings.find((w) => w.code === 'steer_not_applied');

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import process$1 from'node:process';import {randomUUID,randomBytes}from'node:crypto';import {readFileSync,existsSync,statSync,rmSync,writeFileSync,mkdirSync,linkSync,unlinkSync,renameSync,readdirSync}from'node:fs';import path from'node:path';import {l as livenessOf,L as LIVENESS_STATES,w as waitForChange,c as claimMarkerPath}from'./chunk-notice.js';import {f as failedReason,a as allowedProviders,E as EFFORTS$1,M as MAX_WATCHED_FILES,v as validateEnv,g as getCatalogs,b as visibleCatalog,l as launchPipeline,c as continuationModelAndEffort,d as assertClaudeAllowed,r as requireProvider,e as validateModelAndEffort,h as visibleAliases,p as probeProviders,F as ForgeService}from'./chunk-service.js';import {j as jobSummary,i as isTerminalStatus,h as hasTeam,t as teamCounts,c as classify,M as MODES$1,a as MODE_PRESETS,D as DEFAULT_TIMEOUT_MS,b as inheritContinuedProviders,p as providerNames,S as STAGE_PROMPTS,v as validateSpec,s as startPipeline,r as readPipeline,m as missingPipelineError,d as jobDir,e as jobFile,F as FILES,f as readAcceptance,g as cancelPipeline,k as isWorkerIdle,l as findProvider,n as effectiveDefaultUnrestricted,o as isMode,q as isTerminalForgeStatus}from'./chunk-normalize.js';import os from'node:os';import {execFile}from'node:child_process';import'node:url';import'node:timers/promises';import'node:fs/promises';import'node:readline';//#region rolldown:runtime
+import process$1 from'node:process';import {randomUUID,randomBytes}from'node:crypto';import {readFileSync,existsSync,statSync,rmSync,writeFileSync,mkdirSync,linkSync,unlinkSync,renameSync,readdirSync}from'node:fs';import path from'node:path';import {l as livenessOf,L as LIVENESS_STATES,w as waitForChange,c as claimMarkerPath}from'./chunk-notice.js';import {f as failedReason,a as allowedProviders,E as EFFORTS$1,M as MAX_WATCHED_FILES,v as validateEnv,g as getCatalogs,b as visibleCatalog,l as launchPipeline,c as continuationModelAndEffort,d as assertClaudeAllowed,r as requireProvider,e as validateModelAndEffort,h as visibleAliases,p as probeProviders,F as ForgeService}from'./chunk-service.js';import {f as failedCheckMap,j as jobSummary,i as isTerminalStatus,h as hasTeam,t as teamCounts,c as classify,M as MODES$1,a as MODE_PRESETS,D as DEFAULT_TIMEOUT_MS,b as inheritContinuedProviders,p as providerNames,S as STAGE_PROMPTS,v as validateSpec,s as startPipeline,r as readPipeline,m as missingPipelineError,d as jobDir,e as jobFile,F as FILES,g as readAcceptance,k as cancelPipeline,l as isWorkerIdle,n as findProvider,o as effectiveDefaultUnrestricted,q as isMode,u as isTerminalForgeStatus}from'./chunk-normalize.js';import os from'node:os';import {execFile}from'node:child_process';import'node:url';import'node:timers/promises';import'node:fs/promises';import'node:readline';//#region rolldown:runtime
 var __create = Object.create;
 var __defProp = Object.defineProperty;
 var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
@@ -25336,12 +25336,13 @@ function conciseRow(j, now = Date.now()) {
     });
 }
 const names = (a, ok) => { const n = (a.checks ?? []).filter(c => c.ok === ok).map(c => c.name); return n.length ? n : null; };
-function checkVerdicts(a) {
+function checkVerdicts(a, { details = false } = {}) {
     if (!a)
         return null;
     return compact({
         state: a.state, pending: a.pending ? true : null, running: a.pending ? a.running ?? null : null, reason: a.reason ?? null,
         passed: names(a, true), failed: names(a, false),
+        failures: details ? failedCheckMap(a.checks) : null,
     });
 }
 function conciseStatus(d, acceptance, extra = {}, now = Date.now()) {
@@ -25362,7 +25363,7 @@ function conciseStatus(d, acceptance, extra = {}, now = Date.now()) {
         turn: turn > 1 ? turn : null,
         status: d.status,
         provider: d.provider, model: d.model, mode: d.mode,
-        acceptance: checkVerdicts(acceptance),
+        acceptance: checkVerdicts(acceptance, { details: true }),
         supersededBy: d.supersededBy || null,
         resolvedFrom: d.resolvedFrom || null,
         liveness: live ? livenessView(live) : null,
@@ -25409,7 +25410,11 @@ function concisePipeline(r) {
         durationMs: r.finishedAt === null ? null : r.finishedAt - r.startedAt, error: r.error ? trimWords(r.error, 500) : null,
         stageResults: Object.fromEntries(Object.entries(r.stageResults).map(([name, s]) => [name, compact({
                 status: s.status, acceptance: s.acceptance, durationMs: s.status === 'running' ? null : s.durationMs, startedAt: s.status === 'running' ? s.startedAt : null, provider: s.status === 'running' ? s.provider : null, jobId: s.jobId,
-                checks: s.verification ? { passed: s.verification.verdicts.filter(v => v.passed).map(v => v.check.name), failed: s.verification.verdicts.filter(v => !v.passed).map(v => v.check.name) } : null,
+                checks: s.verification ? compact({
+                    passed: s.verification.verdicts.filter(v => v.passed).map(v => v.check.name),
+                    failed: s.verification.verdicts.filter(v => !v.passed).map(v => v.check.name),
+                    failures: failedCheckMap(s.verification.verdicts),
+                }) : null,
                 artifact: s.resultPath, warnings: s.warnings?.length ? s.warnings : null, failure: s.failure ? `${s.failure.code}: ${trimWords(s.failure.message, 200)}` : null,
                 outputTail: s.outputTail ? s.outputTail.slice(-500) : null,
             })])),
@@ -25601,6 +25606,7 @@ const jobFields = {
 const ACCEPTANCE_OUTPUT = open({
     state: { type: 'string', enum: ['accepted', 'rejected', 'unchecked'] },
     passed: strings('Check names that passed (concise).'), failed: strings('Check names that failed (concise).'),
+    failures: { type: 'object', additionalProperties: { type: 'string' }, description: 'Concise failure detail per failed check (concise status).' },
     checks: { type: 'array', description: 'Per-check results (detailed).' },
     pending: typed('boolean', 'Checks have not run yet.'), reason: typed('string'),
 }, ['state']);

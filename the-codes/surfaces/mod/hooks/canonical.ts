@@ -41,6 +41,7 @@ function acceptance(value: RecordValue | null): RadarAcceptance {
       const check = record(c);
       return check && typeof check.name === 'string' ? [{ name: check.name, ok: check.ok === true,
         outputTail: firstText(check.outputTail) ?? '',
+        ...(typeof check.failure === 'string' && check.failure.trim() !== '' ? {failure:check.failure} : {}),
         ...(typeof check.reason === 'string' && check.reason.trim() !== '' ? {reason:check.reason} : {}),
         ...(typeof check.timedOut === 'boolean' ? {timedOut:check.timedOut} : {}),
         ...(typeof check.signal === 'string' || check.signal === null ? {signal:check.signal as string|null} : {}),

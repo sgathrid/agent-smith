@@ -3,6 +3,7 @@ import path from 'node:path';
 import { runChecks } from '../verify/runner.ts';
 import type { Check, CheckReport, CheckSkipReason } from '../verify/types.ts';
 import type { StageCheck } from '../pipeline/types.ts';
+import { extractCheckFailure } from '../surfaces/mod/hooks/check-failure.ts';
 import { writeJsonAtomic } from './atomic.ts';
 import { FILES, jobDir, jobFile, readManifest } from './format.ts';
 import { existsSync } from 'node:fs';
@@ -18,6 +19,7 @@ export interface AcceptanceCheck {
   readonly blocking: boolean;
   readonly timedOut: boolean; readonly signal: NodeJS.Signals | null;
   readonly skipped?: CheckSkipReason; readonly reason?: string;
+  readonly failure?: string;
 }
 export interface Acceptance {
   readonly state: AcceptanceState;
@@ -43,13 +45,17 @@ export function pendingAcceptance(checks: readonly StageCheck[] | undefined): Ac
 }
 
 export function acceptanceChecksFromReport(report: CheckReport): AcceptanceCheck[] {
-  return report.verdicts.map((v): AcceptanceCheck => ({
-    name: v.check.name, ok: v.passed, exitCode: v.exitCode, durationMs: v.durationMs, blocking: v.blocking,
-    timedOut: v.timedOut, signal: v.signal,
-    ...(v.skipped === undefined ? {} : { skipped: v.skipped }),
-    ...(v.reason === undefined ? {} : { reason: v.reason }),
-    outputTail: `${v.stdoutTail}${v.stderrTail === '' ? '' : `\n${v.stderrTail}`}`.slice(-OUTPUT_TAIL_MAX),
-  }));
+  return report.verdicts.map((v): AcceptanceCheck => {
+    const failure = v.passed ? null : extractCheckFailure(v);
+    return {
+      name: v.check.name, ok: v.passed, exitCode: v.exitCode, durationMs: v.durationMs, blocking: v.blocking,
+      timedOut: v.timedOut, signal: v.signal,
+      ...(v.skipped === undefined ? {} : { skipped: v.skipped }),
+      ...(v.reason === undefined ? {} : { reason: v.reason }),
+      ...(failure === null ? {} : { failure }),
+      outputTail: `${v.stdoutTail}${v.stderrTail === '' ? '' : `\n${v.stderrTail}`}`.slice(-OUTPUT_TAIL_MAX),
+    };
+  });
 }
 
 export function acceptanceState(checks: readonly AcceptanceCheck[]): AcceptanceState {

@@ -742,3 +742,57 @@ describe('refusesStatusWait', () => {
 test('parseSettledRead returns null when status omits acceptance', () => {
   assert.equal(parseSettledRead(`${PLUGIN}status`, { jobId: 'j1', status: 'succeeded' }), null);
 });
+
+test('failed checks include concise Claude-facing failure details, stripped from user-facing displayNoticeText, identical across mod and hook', () => {
+  const started = '2026-10-11T11:43:00.000Z';
+  const finished = '2026-10-11T12:00:00.000Z';
+  const detail = '- `the-codes/providers/kimi.ts:88`: missing caveat\n- `docs/CONFIGURATION.md:41`: stale table';
+
+  const modJob = noticeFromRadar(row({
+    id: 'job-kimi-2', workerId: 'kimi-caveat', name: 'kimi-caveat', provider: 'kimi', role: 'implement',
+    status: 'succeeded', startedAt: Date.parse(started), endedAt: Date.parse(finished),
+    acceptance: { checks: [
+      { ok: true, name: 'typecheck', outputTail: 'clean' },
+      { ok: false, name: 'topos', failure: detail, outputTail: 'unrelated' },
+    ] },
+  }), 'finished', NOW);
+  const modText = claudeText([modJob]);
+  assert.equal(modText, [
+    'Agent Smith · ✗ kimi-caveat (kimi implement) · checks failed: topos · 17m',
+    'check topos: - `the-codes/providers/kimi.ts:88`: missing caveat',
+    '| - `docs/CONFIGURATION.md:41`: stale table',
+    'status kimi-caveat',
+  ].join('\n'));
+
+  const hookText = buildBatch([{ observedInPriorPoll: true, seen: new Set(), job: {
+    id: 'job-kimi-2', workerId: 'kimi-caveat', name: 'kimi-caveat', provider: 'kimi', role: 'implement',
+    status: 'succeeded', startedAt: started, finishedAt: finished, lastEventAt: finished, warned: false,
+    checks: { passed: 1, total: 2, failed: ['topos'], failures: [{ name: 'topos', detail }] },
+  } }], NOW).content;
+  assert.equal(hookText, modText, 'mod and hook produce identical check failure notices');
+
+  // User-facing transcript row stays unchanged (one crisp headline, framed or unframed).
+  assert.equal(displayNoticeText(modText), 'Agent Smith · ✗ kimi-caveat (kimi implement) · checks failed: topos · 17m');
+  const framed = `The agent-smith plugin sent a message:\n${modText.split('\n').map((l) => `  ${l}`).join('\n')}\n\n  This is how Claude Code surfaces a prompt a plugin submits between turns.`;
+  assert.equal(displayNoticeText(framed), 'Agent Smith · ✗ kimi-caveat (kimi implement) · checks failed: topos · 17m');
+});
+
+test('claudeText caps expanded failed checks to 3 per job and emits zero extra lines when checks pass', () => {
+  const many = notice({
+    id: 'j-many', name: 'multi', provider: 'codex', role: 'implement',
+    checks: {
+      passed: 0, total: 4, failed: ['a', 'b', 'c', 'd'],
+      failures: [
+        { name: 'a', detail: 'err a' }, { name: 'b', detail: 'err b' },
+        { name: 'c', detail: 'err c' }, { name: 'd', detail: 'err d' },
+      ],
+    },
+  });
+  const text = claudeText([many]);
+  assert.match(text, /check a: err a/);
+  assert.match(text, /check c: err c/);
+  assert.doesNotMatch(text, /check d:/);
+
+  const passed = claudeText([notice({ id: 'j-ok', name: 'ok', provider: 'codex', checks: { passed: 2, total: 2 } })]);
+  assert.equal(passed, 'Agent Smith · ✓ ok (codex) · checks 2/2\nstatus j-ok');
+});

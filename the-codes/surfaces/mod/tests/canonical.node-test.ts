@@ -105,17 +105,17 @@ test('canonical activity prefers lastActivity chronology and falls back to highe
   assert.equal(legacy?.activity,'reading legacy.ts');
 });
 
-test('canonical acceptance preserves check reason, timeout, signal and skip metadata', async () => {
+test('canonical acceptance preserves check failure, reason, timeout, signal and skip metadata', async () => {
   const job = (await readForgeJobs(memoryFs({
     [`${base}/job.json`]: JSON.stringify({...manifest,status:'failed'}),
     [`${base}/acceptance.json`]: JSON.stringify({state:'rejected',checks:[
-      {name:'tests',ok:false,outputTail:'',timedOut:true,signal:'SIGTERM',reason:'command timed out'},
+      {name:'tests',ok:false,outputTail:'',failure:'✖ fails cleanly',timedOut:true,signal:'SIGTERM',reason:'command timed out'},
       {name:'typecheck',ok:false,outputTail:'',skipped:'missing-cwd',reason:'working directory does not exist'},
     ]}),
   }),'/repo',now))[0];
-  assert.deepEqual(job?.acceptance?.checks.map(check=>({reason:check.reason,timedOut:check.timedOut,signal:check.signal,skipped:check.skipped})),[
-    {reason:'command timed out',timedOut:true,signal:'SIGTERM',skipped:undefined},
-    {reason:'working directory does not exist',timedOut:undefined,signal:undefined,skipped:'missing-cwd'},
+  assert.deepEqual(job?.acceptance?.checks.map(check=>({failure:check.failure,reason:check.reason,timedOut:check.timedOut,signal:check.signal,skipped:check.skipped})),[
+    {failure:'✖ fails cleanly',reason:'command timed out',timedOut:true,signal:'SIGTERM',skipped:undefined},
+    {failure:undefined,reason:'working directory does not exist',timedOut:undefined,signal:undefined,skipped:'missing-cwd'},
   ]);
 });
 test('acceptance remains separate from execution, and bounded detail is read once', async () => {

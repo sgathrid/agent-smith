@@ -9,6 +9,7 @@ import { livenessOf, type Liveness } from '../../mod/hooks/stale.ts';
 import { isTerminalStatus } from '../../mod/hooks/turns.ts';
 import { jobSummary } from '../../mod/hooks/text.ts';
 import { classify } from '../../mod/hooks/progress.ts';
+import { failedCheckMap } from '../../mod/hooks/check-failure.ts';
 import { hasTeam, teamCounts, type TeamCounts } from '../../mod/hooks/team.ts';
 
 export type ResponseFormat = 'concise' | 'detailed';
@@ -134,11 +135,12 @@ export function conciseRow(j: JobSummary & { turn?: number; continuedFrom?: stri
 
 type AcceptanceView = Pick<Acceptance, 'state'> & Partial<Acceptance>;
 const names = (a: Partial<Acceptance>, ok: boolean) => { const n = (a.checks ?? []).filter(c => c.ok === ok).map(c => c.name); return n.length ? n : null; };
-function checkVerdicts(a: AcceptanceView | null | undefined) {
+function checkVerdicts(a: AcceptanceView | null | undefined, { details = false }: { details?: boolean } = {}) {
   if (!a) return null;
   return compact({
     state: a.state, pending: a.pending ? true : null, running: a.pending ? a.running ?? null : null, reason: a.reason ?? null,
     passed: names(a, true), failed: names(a, false),
+    failures: details ? failedCheckMap(a.checks) : null,
   });
 }
 
@@ -160,7 +162,7 @@ export function conciseStatus(d: JobDetail & { turn?: number; continuedFrom?: st
     turn: turn > 1 ? turn : null,
     status: d.status,
     provider: d.provider, model: d.model, mode: d.mode,
-    acceptance: checkVerdicts(acceptance),
+    acceptance: checkVerdicts(acceptance, { details: true }),
     supersededBy: d.supersededBy || null,
     resolvedFrom: d.resolvedFrom || null,
     liveness: live ? livenessView(live) : null,
@@ -208,7 +210,11 @@ export function concisePipeline(r: PipelineRecord) {
     durationMs: r.finishedAt === null ? null : r.finishedAt - r.startedAt, error: r.error ? trimWords(r.error, 500) : null,
     stageResults: Object.fromEntries(Object.entries(r.stageResults).map(([name, s]) => [name, compact({
       status: s.status, acceptance: s.acceptance, durationMs: s.status === 'running' ? null : s.durationMs, startedAt: s.status === 'running' ? s.startedAt : null, provider: s.status === 'running' ? s.provider : null, jobId: s.jobId,
-      checks: s.verification ? { passed: s.verification.verdicts.filter(v => v.passed).map(v => v.check.name), failed: s.verification.verdicts.filter(v => !v.passed).map(v => v.check.name) } : null,
+      checks: s.verification ? compact({
+        passed: s.verification.verdicts.filter(v => v.passed).map(v => v.check.name),
+        failed: s.verification.verdicts.filter(v => !v.passed).map(v => v.check.name),
+        failures: failedCheckMap(s.verification.verdicts),
+      }) : null,
       artifact: s.resultPath, warnings: s.warnings?.length ? s.warnings : null, failure: s.failure ? `${s.failure.code}: ${trimWords(s.failure.message, 200)}` : null,
       outputTail: s.outputTail ? s.outputTail.slice(-OUTPUT_TAIL_CHARS) : null,
     })])),
