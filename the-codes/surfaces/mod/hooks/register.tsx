@@ -669,6 +669,7 @@ async function show($: EngineInterface, workerId: string | null, memberId: strin
 
 async function pinTurn($: EngineInterface, turnJobId: string | null): Promise<void> {
   await update($, pinnedTurnId, () => turnJobId);
+  await update($, planOpen, () => false);
   await update($, follow, () => turnJobId === null);
   await update($, taskOpen, () => false);
   await update($, expandedTools, () => []);

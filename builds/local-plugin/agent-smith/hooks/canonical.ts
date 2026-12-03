@@ -7,7 +7,7 @@ import { isLiveStatus, isTerminal } from './format.ts';
 import { REASONS, STEER_NOT_APPLIED_RE } from './reasons.ts';
 import { normalizeContinuationKind } from './turns.ts';
 import { memberFileName, settleTeam } from './team.ts';
-import { jobSummary } from './text.ts';
+import { jobSummary, oneLine } from './text.ts';
 
 type RecordValue = Record<string, unknown>;
 const STATUSES = new Set(['running', 'attention', 'succeeded', 'failed', 'canceled']);
@@ -142,7 +142,7 @@ async function readPlanIfValid(fs: FsLike, dir: string): Promise<Plan | null> {
     return null;
   }
 }
-const PLAN_STATES = new Set(['done', 'active', 'pending', 'skipped']);
+const PLAN_STATES = new Set(['done', 'active', 'pending', 'skipped', 'failed']);
 const PLAN_STEPS_MAX = 50;
 /** A `Plan` (schema 1) or null. Any invalid step voids the whole plan; an empty plan is none. */
 export function parsePlan(value: unknown): Plan | null {
@@ -151,7 +151,7 @@ export function parsePlan(value: unknown): Plan | null {
   const steps: PlanStep[] = [];
   for (const raw of p.steps.slice(0, PLAN_STEPS_MAX)) {
     const s = record(raw);
-    if (s === null || typeof s.title !== 'string' || s.title.trim() === '' || !PLAN_STATES.has(String(s.state))) return null;
+    if (s === null || typeof s.title !== 'string' || oneLine(s.title) === '' || typeof s.state !== 'string' || !PLAN_STATES.has(s.state)) return null;
     steps.push({ title: s.title, state: s.state as PlanStep['state'] });
   }
   return { schema: 1, steps, updatedAt: epochOrNull(p.updatedAt) ?? 0 };

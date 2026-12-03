@@ -3787,20 +3787,21 @@ function createAgyTeamReader(options) {
     };
 }/**
  * Reads a harness's own task list from the full plan-tool input, before it is
- * previewed. Only shapes and status strings seen in real runs are accepted;
- * anything else is no plan, never a guess.
+ * previewed. Only shapes and status strings each harness documents or was
+ * seen to send are accepted. A plan-tool call in any other shape clears the
+ * plan: nothing is shown rather than a stale or guessed list.
  *
- *   agy   update_steps  { steps: [{ title, status: done | in_progress | pending }] }
+ *   agy   update_steps  { steps: [{ title, status: pending | in_progress | done | skipped | failed }] }
  *   kimi  TodoList      { todos: [{ title, status: done | in_progress | pending }] }; no `todos` is a query
  *   codex todo_list     { items: [{ text, completed: boolean }] }
  */
 const PLAN_STEPS_CAP = 50;
 const PLAN_TITLE_CAP = 200;
-const STATUS = { done: 'done', in_progress: 'active', pending: 'pending' };
-const PLAN_TOOLS = {
-    agy: { tool: 'update_steps', list: 'steps' },
-    kimi: { tool: 'TodoList', list: 'todos' },
-};
+const BASE = new Map([['done', 'done'], ['in_progress', 'active'], ['pending', 'pending']]);
+const PLAN_TOOLS = new Map([
+    ['agy', { tool: 'update_steps', list: 'steps', status: new Map([...BASE, ['skipped', 'skipped'], ['failed', 'failed']]) }],
+    ['kimi', { tool: 'TodoList', list: 'todos', status: BASE }],
+]);
 function record$1(v) {
     if (typeof v === 'string') {
         try {
@@ -3815,10 +3816,10 @@ function record$1(v) {
 function title(v) {
     if (typeof v !== 'string')
         return undefined;
-    const t = v.replace(/\s+/g, ' ').trim();
+    const t = oneLine(v, Number.MAX_SAFE_INTEGER);
     if (t === '')
         return undefined;
-    return t.length > PLAN_TITLE_CAP ? `${t.slice(0, PLAN_TITLE_CAP - 1)}…` : t;
+    return t.length > PLAN_TITLE_CAP ? `${oneLine(t, PLAN_TITLE_CAP - 1)}…` : t;
 }
 function steps(list, step) {
     if (!Array.isArray(list))
@@ -3833,27 +3834,31 @@ function steps(list, step) {
     }
     return out;
 }
-/** The whole list after an agy or kimi plan-tool call, `[]` when cleared, or undefined when the call is not a plan update. */
+/**
+ * The whole list after an agy or kimi plan-tool call; `[]` when cleared or in
+ * a shape not recognised; undefined when the call is not a plan update (another
+ * tool, or a kimi query).
+ */
 function planFromTool(provider, tool, args) {
-    const spec = PLAN_TOOLS[provider];
+    const spec = PLAN_TOOLS.get(provider);
     if (spec === undefined || spec.tool !== tool)
         return undefined;
     const input = record$1(args);
-    if (input === undefined)
+    if (provider === 'kimi' && input !== undefined && !Object.hasOwn(input, spec.list))
         return undefined;
-    return steps(input[spec.list], (item) => {
+    return steps(input?.[spec.list], (item) => {
         const t = title(item['title']);
-        const state = typeof item['status'] === 'string' ? STATUS[item['status']] : undefined;
+        const state = typeof item['status'] === 'string' ? spec.status.get(item['status']) : undefined;
         return t === undefined || state === undefined ? undefined : { title: t, state };
-    });
+    }) ?? [];
 }
-/** codex `todo_list` items: done or not done only, so no step is ever `active`. */
+/** codex `todo_list` items: done or not done only, so no step is ever `active`. `[]` for a shape not recognised. */
 function planFromCodexItems(items) {
     return steps(items, (item) => {
         const t = title(item['text']);
         const completed = item['completed'];
         return t === undefined || typeof completed !== 'boolean' ? undefined : { title: t, state: completed ? 'done' : 'pending' };
-    });
+    }) ?? [];
 }function withoutStamps(output) {
     return typeof output === 'string' ? output.replace(/^(?:Created|Completed) At:[^\n]*\n?/gm, '') : output;
 }
@@ -5428,9 +5433,7 @@ function createCodexTranslator(maxChars) {
             if (itemType === 'todo_list') {
                 answer.tool(itemType);
                 out.push({ kind: 'notice', at, level: 'info', message: 'codex updated its todo list', raw: item });
-                const steps = planFromCodexItems(item['items']);
-                if (steps !== undefined)
-                    out.push({ kind: 'plan', at, steps });
+                out.push({ kind: 'plan', at, steps: planFromCodexItems(item['items']) });
                 return out;
             }
             if (NON_TOOL_ITEM_TYPES.has(itemType))

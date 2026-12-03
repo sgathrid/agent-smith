@@ -3,6 +3,7 @@ import { test } from 'node:test';
 
 import { parsePlan } from '../hooks/canonical.ts';
 import { jobDetail } from '../hooks/format.ts';
+import { progressPhrase } from '../hooks/progress.ts';
 import { planHasMore, planLines, planPhrase, PLAN_OPEN_ROWS } from '../hooks/plan-view.ts';
 import type { Plan, PlanStepState, RadarJob } from '../types/index.d.ts';
 
@@ -41,6 +42,20 @@ test('open lists every step; past the row budget done steps fold and the tail sa
   assert.equal(many.length - 1, PLAN_OPEN_ROWS);
 });
 
+test('open, long: skipped and failed fold apart from done; an all-settled list still shows titles; a late active step stays in view', () => {
+  const mixed = text(plan('done', 'done', 'done', 'skipped', 'skipped', 'failed', 'active', 'pending', 'pending', 'pending'), { open: true });
+  assert.equal(mixed[1], '✓ 3 done ∙ – 2 skipped ∙ ✗ 1 failed'.replace(/∙/g, '·'));
+  const allDone = text(plan(...Array<PlanStepState>(10).fill('done')), { open: true });
+  assert.deepEqual(allDone.slice(1), ['✓ 3 done', ...[4, 5, 6, 7, 8, 9, 10].map((n) => `✓ Step ${n}`)]);
+  const late = text(plan(...Array<PlanStepState>(8).fill('pending'), 'active', 'pending'), { open: true });
+  assert.equal(late[1], '◐ Step 9');
+  assert.equal(late.length - 1, PLAN_OPEN_ROWS);
+});
+
+test('a settled plan with a failed step does not read as all done', () => {
+  assert.deepEqual(text(plan('done', 'failed')), ['Plan 1/2 · 1 failed']);
+});
+
 test('p is offered only when it would show more', () => {
   assert.equal(planHasMore(plan('active'), false), false);
   assert.equal(planHasMore(plan('done'), true), false);
@@ -56,6 +71,12 @@ test('band: plan count while live, nothing once settled or absent', () => {
   assert.equal(jobDetail(job), 'plan 1/2 ∙ editing a.ts');
   assert.equal(jobDetail({ ...job, activity: 'plan 1/2 done' } as RadarJob), 'plan 1/2', 'a plan-tool activity is not said twice');
   assert.equal(jobDetail({ ...job, activity: 'plan 1/2 done', plan: undefined } as unknown as RadarJob), 'plan 1/2 done', 'without a plan block the activity stays');
+  const digest = { phase: 'exploring', repeat: null, editedCount: 0, testRuns: 0, lastTestFailed: false, filesRead: 1 } as never;
+  for (const raw of ['using TodoList', 'updating plan']) {
+    const activity = progressPhrase(digest, raw);
+    assert.equal(activity, `${raw} · 1 file read`);
+    assert.equal(jobDetail({ ...job, activity } as RadarJob), 'plan 1/2 ∙ 1 file read', `${raw} is not said beside the count`);
+  }
 });
 
 test('parsePlan: schema 1 only, any invalid step voids it, empty is none', () => {
@@ -64,4 +85,7 @@ test('parsePlan: schema 1 only, any invalid step voids it, empty is none', () =>
   assert.equal(parsePlan({ schema: 2, steps: [{ title: 'a', state: 'done' }] }), null);
   assert.equal(parsePlan({ schema: 1, steps: [{ title: 'a', state: 'done' }, { title: 'b', state: 'blocked' }] }), null);
   assert.equal(parsePlan('nope'), null);
+  assert.equal(parsePlan({ schema: 1, steps: [{ title: 'a', state: ['done'] }] }), null);
+  assert.equal(parsePlan({ schema: 1, steps: [{ title: '\x1b[0m', state: 'done' }] }), null);
+  assert.notEqual(parsePlan({ schema: 1, steps: [{ title: 'f', state: 'failed' }] }), null);
 });

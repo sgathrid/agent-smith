@@ -76,6 +76,20 @@ describe('the plan block (renderWorker)', () => {
     expect(t.indexOf('● Result')).toBeLessThan(t.length - 1);
   });
 
+  test('open with nothing more to show draws closed, so it cannot stick open without a p button', async ($, on) => {
+    const one: Plan = { schema: 1, updatedAt: NOW, steps: [{ title: 'Ship', state: 'done' }] };
+    const pane = await draw($, on, (W) => renderWorker(W, detail(job({ plan: one })), options({ planOpen: true }), actions));
+    expect(tail(await texts(pane), 1)).toEqual(['Plan 1/1 ✓']);
+    expect(await pane.find({ key: 'plan' })).toBeUndefined();
+  });
+
+  test('a failed plan-tool call stays in the timeline', async ($, on) => {
+    const d = detail(job({ plan: PLAN }));
+    const failed = { ...d, timeline: d.timeline.map((e: any) => e.tool === 'update_steps' ? { ...e, state: 'error', output: 'bad args' } : e) } as ForgeDetail;
+    const pane = await draw($, on, (W) => renderWorker(W, failed, options(), actions));
+    expect(await labels(pane)).toContainEqual(expect.stringMatching(/^✗ /));
+  });
+
   test('no plan: nothing drawn and plan-tool rows stay', async ($, on) => {
     const pane = await draw($, on, (W) => renderWorker(W, detail(job()), options(), actions));
     expect(await texts(pane)).not.toContainEqual(expect.stringMatching(/^Plan /));

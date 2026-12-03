@@ -93,7 +93,7 @@ export function renderWorker(W: UiComponents, d: ForgeDetail, o: ViewOptions, a:
   let suppressedFirstTaskMsg=false;
   const plan=job.plan&&job.plan.steps.length>0?job.plan:null;
   const visibleTimeline=d.timeline.filter(event => {
-    if (plan!==null&&event.kind==='tool'&&PLAN_TOOLS.has(event.tool)) return false;
+    if (plan!==null&&event.kind==='tool'&&PLAN_TOOLS.has(event.tool)&&event.state!=='error') return false;
     if (event.kind==='message') {
       const eventLine=oneLine(event.text);
       if (storedTexts.size>0) {
@@ -156,7 +156,7 @@ function planBlock(W: UiComponents, plan: Plan, terminal: boolean, gap: JSX.Elem
   const {Box,Text}=W;
   return <Box key="plan-section" flexDirection="column">
     {gap}
-    {planLines(plan,{terminal,open:o.planOpen===true,width:o.width}).map((line,i) =>
+    {planLines(plan,{terminal,open:o.planOpen===true&&planHasMore(plan,terminal),width:o.width}).map((line,i) =>
       <Text key={`plan-${i}`} bold={line.bold===true} dimColor={line.dim} wrap="truncate-end">{line.text}</Text>)}
   </Box>;
 }

@@ -462,8 +462,7 @@ export function createCodexTranslator(maxChars: number): CodexTranslator {
       if (itemType === 'todo_list') {
         answer.tool(itemType);
         out.push({ kind: 'notice', at, level: 'info', message: 'codex updated its todo list', raw: item });
-        const steps = planFromCodexItems(item['items']);
-        if (steps !== undefined) out.push({ kind: 'plan', at, steps });
+        out.push({ kind: 'plan', at, steps: planFromCodexItems(item['items']) });
         return out;
       }
 

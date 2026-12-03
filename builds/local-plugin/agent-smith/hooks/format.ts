@@ -3,7 +3,7 @@ import { REASONS, checksReason, reasonFromText } from './reasons.ts';
 import { ELAPSED_WIDTH, clockCell, durationWords, effectiveStart, elapsed, elapsedCell } from './clock.ts';
 import { fitCell, oneLine, prettyJson, sanitizeText } from './text.ts';
 import { SWARM_WAIT, agentsWord, hasTeam, teamCounts, teamPhrase } from './team.ts';
-import { PLAN_ACTIVITY, planPhrase } from './plan-view.ts';
+import { planPhrase, withoutPlanActivity } from './plan-view.ts';
 
 export { ELAPSED_WIDTH, clockCell, effectiveStart, elapsed, elapsedCell, fitCell, oneLine, prettyJson, sanitizeText };
 
@@ -199,7 +199,7 @@ export function jobDetail(job: RadarJob, options: { tools?: boolean } = {}): str
   const plan = planPhrase(job.plan);
   if (plan !== '') parts.push(plan);
   const raw = swarmWait || (job.liveness?.state === 'in-tool' && quiet !== '') ? '' : oneLine(job.activity);
-  const activity = plan !== '' && PLAN_ACTIVITY.test(raw) ? '' : raw;
+  const activity = plan !== '' ? withoutPlanActivity(raw) : raw;
   if (activity !== '') parts.push(activity);
   if (withTools && job.toolCount !== null) parts.push(`${job.toolCount} tools`);
   return parts.join(` ${SEP} `).replace(/ · /g, ` ${SEP} `);

@@ -108,8 +108,8 @@ export interface Team {
   readonly updatedAt: number;
 }
 
-/** One step of a worker's own task list. `skipped`: the harness cancelled it. */
-export type PlanStepState = 'done' | 'active' | 'pending' | 'skipped';
+/** One step of a worker's own task list. `skipped`: dropped; `failed`: the worker gave up on it (agy). */
+export type PlanStepState = 'done' | 'active' | 'pending' | 'skipped' | 'failed';
 
 export interface PlanStep {
   readonly title: string;
