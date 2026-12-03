@@ -54,6 +54,8 @@ test('band: plan count while live, nothing once settled or absent', () => {
   assert.equal(planPhrase(null), '');
   const job = { id: 'j', workerId: 'w', turn: 1, status: 'running', activity: 'editing a.ts', toolCount: null, warnings: [], plan: plan('done', 'active') } as unknown as RadarJob;
   assert.equal(jobDetail(job), 'plan 1/2 ∙ editing a.ts');
+  assert.equal(jobDetail({ ...job, activity: 'plan 1/2 done' } as RadarJob), 'plan 1/2', 'a plan-tool activity is not said twice');
+  assert.equal(jobDetail({ ...job, activity: 'plan 1/2 done', plan: undefined } as unknown as RadarJob), 'plan 1/2 done', 'without a plan block the activity stays');
 });
 
 test('parsePlan: schema 1 only, any invalid step voids it, empty is none', () => {

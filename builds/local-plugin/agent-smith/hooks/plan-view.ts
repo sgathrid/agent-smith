@@ -3,6 +3,8 @@ import { oneLine } from './text.ts';
 
 /** Plan-tool calls that the plan block replaces in the timeline. */
 export const PLAN_TOOLS: ReadonlySet<string> = new Set(['update_steps', 'TodoList']);
+/** The activity a plan-tool call leaves (`plan 2/4 done`), which the band's plan count already says. */
+export const PLAN_ACTIVITY = /^(?:plan \d+\/\d+ done|updating plan)$/;
 export const PLAN_STRIP_MAX = 12;
 export const PLAN_OPEN_ROWS = 8;
 
