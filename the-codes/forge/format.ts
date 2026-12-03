@@ -36,6 +36,8 @@ export const FILES = {
   team: 'team.json',
   /** Directory of `MemberView` files, `<memberId>.json`. */
   members: 'members',
+  /** Latest `Plan` (atomic rewrite), present only when the worker's harness reported a task list. */
+  plan: 'plan.json',
 } as const;
 
 export type SteerDelivery = 'queue' | 'interrupt';

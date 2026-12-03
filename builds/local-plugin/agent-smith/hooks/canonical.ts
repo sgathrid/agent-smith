@@ -1,4 +1,4 @@
-import type { ActivityEvent, ContinuationKind, MemberView, ProgressDigest, RadarAcceptance, RadarJob, RadarStatus, Team, TeamMember } from '../types/index.d.ts';
+import type { ActivityEvent, ContinuationKind, MemberView, Plan, PlanStep, ProgressDigest, RadarAcceptance, RadarJob, RadarStatus, Team, TeamMember } from '../types/index.d.ts';
 import { toEpoch, type FsLike } from './fs.ts';
 import { classify, progressPhrase } from './progress.ts';
 import { livenessOf } from './stale.ts';
@@ -7,7 +7,7 @@ import { isLiveStatus, isTerminal } from './format.ts';
 import { REASONS, STEER_NOT_APPLIED_RE } from './reasons.ts';
 import { normalizeContinuationKind } from './turns.ts';
 import { memberFileName, settleTeam } from './team.ts';
-import { jobSummary } from './text.ts';
+import { jobSummary, oneLine } from './text.ts';
 
 type RecordValue = Record<string, unknown>;
 const STATUSES = new Set(['running', 'attention', 'succeeded', 'failed', 'canceled']);
@@ -65,6 +65,7 @@ async function readForgeJob(fs: FsLike, repo: string, id: string, now: number): 
   if (!STATUSES.has(String(m.status))) throw new Error('Invalid Forge job status');
   const p = await json(fs, `${dir}/progress.json`);
   const storedTeam = await readTeamIfValid(fs, dir);
+  const plan = await readPlanIfValid(fs, dir);
   let a = acceptance(await json(fs, `${dir}/acceptance.json`));
   let status = m.status as RadarStatus;
   const live = isLiveStatus(status);
@@ -123,6 +124,7 @@ async function readForgeJob(fs: FsLike, repo: string, id: string, now: number): 
     pendingSteers, pendingMessages,
     ...(staleReads.length > 0 ? { staleReads } : {}),
     ...(team !== null ? { team } : {}),
+    ...(plan !== null ? { plan } : {}),
     warnings, report: null, reasoning: firstText(p?.latestText), raw: {},
   };
 }
@@ -132,6 +134,27 @@ async function readTeamIfValid(fs: FsLike, dir: string): Promise<Team | null> {
   } catch {
     return null;
   }
+}
+async function readPlanIfValid(fs: FsLike, dir: string): Promise<Plan | null> {
+  try {
+    return await fs.exists(`${dir}/plan.json`) ? parsePlan(JSON.parse(await fs.read(`${dir}/plan.json`))) : null;
+  } catch {
+    return null;
+  }
+}
+const PLAN_STATES = new Set(['done', 'active', 'pending', 'skipped', 'failed']);
+const PLAN_STEPS_MAX = 50;
+/** A `Plan` (schema 1) or null. Any invalid step voids the whole plan; an empty plan is none. */
+export function parsePlan(value: unknown): Plan | null {
+  const p = record(value);
+  if (p === null || p.schema !== 1 || !Array.isArray(p.steps) || p.steps.length === 0) return null;
+  const steps: PlanStep[] = [];
+  for (const raw of p.steps.slice(0, PLAN_STEPS_MAX)) {
+    const s = record(raw);
+    if (s === null || typeof s.title !== 'string' || oneLine(s.title) === '' || typeof s.state !== 'string' || !PLAN_STATES.has(s.state)) return null;
+    steps.push({ title: s.title, state: s.state as PlanStep['state'] });
+  }
+  return { schema: 1, steps, updatedAt: epochOrNull(p.updatedAt) ?? 0 };
 }
 const MEMBER_STATES = new Set(['working', 'waiting', 'stopped', 'done', 'failed', 'killed']);
 const textOrNull = (v: unknown): string | null => typeof v === 'string' ? v : null;

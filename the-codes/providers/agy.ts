@@ -29,6 +29,7 @@ import { exitReason } from '../surfaces/mod/hooks/reasons.ts';
 import { deniedText, noResultText, stderrClause } from './failure-text.ts';
 import { createAnswer, emptyResponseVerdict, type Answer } from './answer.ts';
 import { createAgyTeamReader, type AgyTeamRead } from './agy-team.ts';
+import { planFromTool } from './plan.ts';
 
 function withoutStamps(output: unknown): unknown {
   return typeof output === 'string' ? output.replace(/^(?:Created|Completed) At:[^\n]*\n?/gm, '') : output;
@@ -361,6 +362,8 @@ export function createAgyTranslator(maxChars: number) {
           if (mem.input !== undefined) ref.input = mem.input;
           if (mem.truncated !== undefined) ref.truncated = mem.truncated;
           out.push({ kind: 'activity-start', at, activity: ref });
+          const steps = planFromTool('agy', toolName, info?.parameters);
+          if (steps !== undefined) out.push({ kind: 'plan', at, steps });
           return out;
         }
 

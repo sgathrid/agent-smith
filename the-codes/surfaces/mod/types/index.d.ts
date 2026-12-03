@@ -50,6 +50,8 @@ export interface RadarJob {
   readonly staleReads?: readonly string[] | null;
   /** The worker's own sub-agents (an agy swarm or agy sub-agents), from team.json; absent when it has none. */
   readonly team?: Team | null;
+  /** The worker's own task list, from plan.json; absent when it has none. */
+  readonly plan?: Plan | null;
   readonly raw: Record<string, unknown>;
 }
 
@@ -106,6 +108,26 @@ export interface Team {
   readonly updatedAt: number;
 }
 
+/** One step of a worker's own task list. `skipped`: dropped; `failed`: the worker gave up on it (agy). */
+export type PlanStepState = 'done' | 'active' | 'pending' | 'skipped' | 'failed';
+
+export interface PlanStep {
+  readonly title: string;
+  readonly state: PlanStepState;
+}
+
+/**
+ * plan.json: the latest task list the worker's harness reported (agy
+ * update_steps, kimi TodoList, codex update_plan). Each update replaces the
+ * last. codex reports only done or not done, so it has no `active` step.
+ */
+export interface Plan {
+  readonly schema: 1;
+  readonly steps: readonly PlanStep[];
+  /** Epoch ms of the update. */
+  readonly updatedAt: number;
+}
+
 /** members/<memberId>.json: a bounded detail snapshot for one member, like view.json for a worker. */
 export interface MemberView {
   readonly schema: 1;
@@ -152,6 +174,7 @@ declare module 'claude-code' {
       /** A member of the selected worker's team shown in the pane, by `TeamMember.id`; null shows the worker. */
       selectedMember: string | null;
       teamOpen: boolean;
+      planOpen: boolean;
       now: number;
       follow: boolean;
       taskOpen: boolean;

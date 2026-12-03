@@ -139,3 +139,25 @@ test('a finished job\'s team reads stopped where the snapshot said working, in t
   assert.deepEqual(summary.team?.members.map((m) => m.state), ['stopped', 'waiting']);
   assert.deepEqual(withTeamCounts(summary).team, { total: 2, working: 0, waiting: 1, stopped: 1, done: 0, failed: 0, killed: 0 });
 });
+
+test('a plan event writes plan.json at once, only when it changes, without moving lastEventAt, updatedAt or the timeline', () => {
+  const { r, w } = start();
+  const t0 = new Date(Date.now() + 1_000).toISOString();
+  w.onEvent({ kind: 'text', at: t0, text: 'planning', stream: 'assistant' });
+  const before = readJson(jobFile(r, w.jobId, FILES.job));
+  const viewBefore = readFileSync(jobFile(r, w.jobId, FILES.view), 'utf8');
+  const file = jobFile(r, w.jobId, FILES.plan);
+  assert.equal(existsSync(file), false, 'no plan, no file');
+  const steps = [{ title: 'a', state: 'done' }, { title: 'b', state: 'active' }] as const;
+  w.onEvent({ kind: 'plan', at: new Date(Date.now() + 60_000).toISOString(), steps });
+  assert.deepEqual(readJson(file)['steps'], steps);
+  assert.equal(readJson(file)['schema'], 1);
+  writeFileSync(file, 'sentinel');
+  w.onEvent({ kind: 'plan', at: new Date().toISOString(), steps: [...steps] });
+  assert.equal(readFileSync(file, 'utf8'), 'sentinel', 'an unchanged plan is not rewritten');
+  w.onEvent({ kind: 'plan', at: new Date().toISOString(), steps: [] });
+  assert.deepEqual(readJson(file)['steps'], [], 'a cleared list replaces the last');
+  assert.equal(readJson(jobFile(r, w.jobId, FILES.progress))['lastEventAt'], t0, 'a plan is not a worker event');
+  assert.equal(readJson(jobFile(r, w.jobId, FILES.job))['updatedAt'], before['updatedAt']);
+  assert.equal(readFileSync(jobFile(r, w.jobId, FILES.view), 'utf8'), viewBefore, 'not in the timeline');
+});

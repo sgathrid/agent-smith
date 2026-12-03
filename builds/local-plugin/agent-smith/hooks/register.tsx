@@ -74,6 +74,7 @@ const now = atom({ plugin: 'agent-smith', key: 'now' } as const, 0);
 
 const follow = atom({ plugin: 'agent-smith', key: 'follow' } as const, true as boolean);
 const taskOpen = atom({ plugin: 'agent-smith', key: 'taskOpen' } as const, false as boolean);
+const planOpen = atom({ plugin: 'agent-smith', key: 'planOpen' } as const, false as boolean);
 const listPage = atom({ plugin: 'agent-smith', key: 'listPage' } as const, 0);
 const paneOpen = atom({ plugin: 'agent-smith', key: 'paneOpen' } as const, false);
 const readError = atom({ plugin: 'agent-smith', key: 'readError' } as const, null as string | null);
@@ -657,6 +658,7 @@ async function show($: EngineInterface, workerId: string | null, memberId: strin
   await update($, selected, () => workerId);
   await update($, selectedMember, () => memberId);
   await update($, teamOpen, () => false);
+  await update($, planOpen, () => false);
   await update($, pinnedTurnId, () => null);
   await update($, follow, () => true);
   await update($, taskOpen, () => false);
@@ -667,6 +669,8 @@ async function show($: EngineInterface, workerId: string | null, memberId: strin
 
 async function pinTurn($: EngineInterface, turnJobId: string | null): Promise<void> {
   await update($, pinnedTurnId, () => turnJobId);
+  await update($, teamOpen, () => false);
+  await update($, planOpen, () => false);
   await update($, follow, () => turnJobId === null);
   await update($, taskOpen, () => false);
   await update($, expandedTools, () => []);
@@ -734,7 +738,7 @@ async function renderForge($: EngineInterface, e: UiRenderEvent): Promise<JSX.El
   const o: ViewOptions = {
     width: e.props.bodyColumns, now: t, colour: cfg.colour, page: await read($, listPage), scope,
     teamOpen: await read($, teamOpen), following: await read($, follow), taskOpen: await read($, taskOpen), tools: await read($, expandedTools),
-    pinnedTurnId: pinned,
+    pinnedTurnId: pinned, planOpen: await read($, planOpen),
   };
   const a: ViewActions = {
     scope: async (next: 'session' | 'all') => { await update($, listScope, () => next); await update($, listPage, () => 0); },
@@ -746,6 +750,7 @@ async function renderForge($: EngineInterface, e: UiRenderEvent): Promise<JSX.El
     tool: async (key) => { await update($, expandedTools, (keys) => keys.includes(key) ? keys.filter((k) => k !== key) : [...keys, key]); },
     member: (id) => showMember($, id),
     team: async () => { await update($, teamOpen, (open) => !open); },
+    plan: async () => { await update($, planOpen, (open) => !open); },
     memberBack: () => showMember($, null),
     close: async () => { lastPaneRequest = null; await update($, selectedMember, () => null); await update($, paneOpen, () => false); await $.ui.close({ id: PANE }); },
   };

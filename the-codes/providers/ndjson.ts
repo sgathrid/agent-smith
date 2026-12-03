@@ -149,9 +149,9 @@ export interface EventBus {
   close(): void;
 }
 
-function replaceQueuedTeam(queue: ProviderEvent[], event: ProviderEvent): void {
-  if (event.kind !== 'team') return;
-  const prior = queue.findIndex((e) => e.kind === 'team');
+function replaceQueuedSnapshot(queue: ProviderEvent[], event: ProviderEvent): void {
+  if (event.kind !== 'team' && event.kind !== 'plan') return;
+  const prior = queue.findIndex((e) => e.kind === event.kind);
   if (prior >= 0) queue.splice(prior, 1);
 }
 
@@ -177,7 +177,7 @@ export function createEventBus(maxQueue = 4096): EventBus {
       w({ value: event, done: false });
       return;
     }
-    replaceQueuedTeam(queue, event);
+    replaceQueuedSnapshot(queue, event);
     if (queue.length >= maxQueue) queue.shift();
     queue.push(event);
   }
@@ -570,7 +570,7 @@ export async function runNdjsonWorker(cfg: NdjsonWorkerConfig): Promise<WorkerHa
   const publish = (events: ProviderEvent[]): void => {
     for (const e of events) {
       bus.emit(e);
-      appendEventLog(stateDir, e);
+      if (e.kind !== 'plan') appendEventLog(stateDir, e);
     }
   };
   const notice = (level: 'info' | 'warn' | 'error', message: string): void =>

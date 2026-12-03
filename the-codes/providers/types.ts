@@ -1,4 +1,4 @@
-import type { MemberView, Team } from '../surfaces/mod/types/index.d.ts';
+import type { MemberView, PlanStep, Team } from '../surfaces/mod/types/index.d.ts';
 export interface TokenUsage {
   inputTokens?: number;
   outputTokens?: number;
@@ -50,7 +50,9 @@ export type ProviderEvent =
   | { kind: 'heartbeat'; at: string; pid?: number }
   | { kind: 'user-message'; at: string; text: string }
   /** The latest snapshot of the worker's own sub-agents, with a bounded detail view per member. Never written to events.jsonl. */
-  | { kind: 'team'; at: string; team: Team; views: readonly MemberView[] };
+  | { kind: 'team'; at: string; team: Team; views: readonly MemberView[] }
+  /** The worker's whole task list after a plan-tool call; `[]` clears it. Never written to events.jsonl. */
+  | { kind: 'plan'; at: string; steps: readonly PlanStep[] };
 
 export type JobStatus =
   | 'success'

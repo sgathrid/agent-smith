@@ -35,7 +35,7 @@ import {
   type WatchedFileSigs,
 } from './format.ts';
 import type { JobResult, ProviderEvent, WorkerHandle } from '../providers/types.ts';
-import type { MemberView, Team } from '../surfaces/mod/types/index.d.ts';
+import type { MemberView, Plan, PlanStep, Team } from '../surfaces/mod/types/index.d.ts';
 import { memberFileName } from '../surfaces/mod/hooks/team.ts';
 import { reportSummary } from '../surfaces/mod/hooks/text.ts';
 
@@ -127,6 +127,7 @@ export class JobWriter {
   private readonly pendingViews = new Map<string, MemberView>();
   private readonly writtenViews = new Map<string, string>();
   private lastTeamFlushMs = 0;
+  private planBody: string | null = null;
 
   constructor(options: JobWriterOptions) {
     this.repo = options.repo;
@@ -335,6 +336,19 @@ export class JobWriter {
     if (shouldFlush(this.lastTeamFlushMs, clock, this.flushMs)) { this.lastTeamFlushMs = clock; try { this.flushTeam(); } catch {} }
   }
 
+  /** Every change is written at once: plans change rarely, and a throttled last update could be lost at exit. */
+  onPlan(at: string, steps: readonly PlanStep[]): void {
+    if (this.finished || this.manifest === null) return;
+    const body = JSON.stringify(steps);
+    if (body === this.planBody) return;
+    const nowMs = Date.parse(at);
+    const plan: Plan = { schema: 1, steps, updatedAt: Number.isNaN(nowMs) ? Date.now() : nowMs };
+    try {
+      writeJsonAtomic(jobFile(this.repo, this.jobId, FILES.plan), plan);
+      this.planBody = body;
+    } catch {}
+  }
+
   private flushTeam(): void {
     if (!this.teamDirty || this.team === null) return;
     writeJsonAtomic(jobFile(this.repo, this.jobId, FILES.team), this.team);
@@ -358,6 +372,7 @@ export class JobWriter {
     switch (event.kind) {
       case 'heartbeat': this.heartbeat(event.at, event.pid); return;
       case 'team': this.onTeam(event.at, event.team, event.views); return;
+      case 'plan': this.onPlan(event.at, event.steps); return;
       case 'started': this.onStarted(event); return;
       case 'activity-start':
       case 'activity-update':
