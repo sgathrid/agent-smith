@@ -228,6 +228,8 @@ const FILES = {
     team: 'team.json',
     /** Directory of `MemberView` files, `<memberId>.json`. */
     members: 'members',
+    /** Latest `Plan` (atomic rewrite), present only when the worker's harness reported a task list. */
+    plan: 'plan.json',
 };
 function senderOf(e) {
     return e.sender ?? (e.delivery === 'interrupt' ? 'steer' : 'follow_up');
@@ -1834,10 +1836,10 @@ function num(o, key) {
 function nowIso(at = Date.now()) {
     return new Date(at).toISOString();
 }
-function replaceQueuedTeam(queue, event) {
-    if (event.kind !== 'team')
+function replaceQueuedSnapshot(queue, event) {
+    if (event.kind !== 'team' && event.kind !== 'plan')
         return;
-    const prior = queue.findIndex((e) => e.kind === 'team');
+    const prior = queue.findIndex((e) => e.kind === event.kind);
     if (prior >= 0)
         queue.splice(prior, 1);
 }
@@ -1865,7 +1867,7 @@ function createEventBus(maxQueue = 4096) {
             w({ value: event, done: false });
             return;
         }
-        replaceQueuedTeam(queue, event);
+        replaceQueuedSnapshot(queue, event);
         if (queue.length >= maxQueue)
             queue.shift();
         queue.push(event);
@@ -2175,7 +2177,8 @@ async function runNdjsonWorker(cfg) {
     const publish = (events) => {
         for (const e of events) {
             bus.emit(e);
-            appendEventLog(stateDir, e);
+            if (e.kind !== 'plan')
+                appendEventLog(stateDir, e);
         }
     };
     const notice = (level, message) => publish([{ kind: 'notice', at: nowIso(), level, message }]);
@@ -3782,6 +3785,75 @@ function createAgyTeamReader(options) {
             }
         },
     };
+}/**
+ * Reads a harness's own task list from the full plan-tool input, before it is
+ * previewed. Only shapes and status strings seen in real runs are accepted;
+ * anything else is no plan, never a guess.
+ *
+ *   agy   update_steps  { steps: [{ title, status: done | in_progress | pending }] }
+ *   kimi  TodoList      { todos: [{ title, status: done | in_progress | pending }] }; no `todos` is a query
+ *   codex todo_list     { items: [{ text, completed: boolean }] }
+ */
+const PLAN_STEPS_CAP = 50;
+const PLAN_TITLE_CAP = 200;
+const STATUS = { done: 'done', in_progress: 'active', pending: 'pending' };
+const PLAN_TOOLS = {
+    agy: { tool: 'update_steps', list: 'steps' },
+    kimi: { tool: 'TodoList', list: 'todos' },
+};
+function record$1(v) {
+    if (typeof v === 'string') {
+        try {
+            v = JSON.parse(v);
+        }
+        catch {
+            return undefined;
+        }
+    }
+    return typeof v === 'object' && v !== null && !Array.isArray(v) ? v : undefined;
+}
+function title(v) {
+    if (typeof v !== 'string')
+        return undefined;
+    const t = v.replace(/\s+/g, ' ').trim();
+    if (t === '')
+        return undefined;
+    return t.length > PLAN_TITLE_CAP ? `${t.slice(0, PLAN_TITLE_CAP - 1)}…` : t;
+}
+function steps(list, step) {
+    if (!Array.isArray(list))
+        return undefined;
+    const out = [];
+    for (const raw of list.slice(0, PLAN_STEPS_CAP)) {
+        const item = record$1(raw);
+        const s = item === undefined ? undefined : step(item);
+        if (s === undefined)
+            return undefined;
+        out.push(s);
+    }
+    return out;
+}
+/** The whole list after an agy or kimi plan-tool call, `[]` when cleared, or undefined when the call is not a plan update. */
+function planFromTool(provider, tool, args) {
+    const spec = PLAN_TOOLS[provider];
+    if (spec === undefined || spec.tool !== tool)
+        return undefined;
+    const input = record$1(args);
+    if (input === undefined)
+        return undefined;
+    return steps(input[spec.list], (item) => {
+        const t = title(item['title']);
+        const state = typeof item['status'] === 'string' ? STATUS[item['status']] : undefined;
+        return t === undefined || state === undefined ? undefined : { title: t, state };
+    });
+}
+/** codex `todo_list` items: done or not done only, so no step is ever `active`. */
+function planFromCodexItems(items) {
+    return steps(items, (item) => {
+        const t = title(item['text']);
+        const completed = item['completed'];
+        return t === undefined || typeof completed !== 'boolean' ? undefined : { title: t, state: completed ? 'done' : 'pending' };
+    });
 }function withoutStamps(output) {
     return typeof output === 'string' ? output.replace(/^(?:Created|Completed) At:[^\n]*\n?/gm, '') : output;
 }
@@ -4040,6 +4112,9 @@ function createAgyTranslator(maxChars) {
                     if (mem.truncated !== undefined)
                         ref.truncated = mem.truncated;
                     out.push({ kind: 'activity-start', at, activity: ref });
+                    const steps = planFromTool('agy', toolName, info?.parameters);
+                    if (steps !== undefined)
+                        out.push({ kind: 'plan', at, steps });
                     return out;
                 }
                 // DONE / ERROR
@@ -5353,6 +5428,9 @@ function createCodexTranslator(maxChars) {
             if (itemType === 'todo_list') {
                 answer.tool(itemType);
                 out.push({ kind: 'notice', at, level: 'info', message: 'codex updated its todo list', raw: item });
+                const steps = planFromCodexItems(item['items']);
+                if (steps !== undefined)
+                    out.push({ kind: 'plan', at, steps });
                 return out;
             }
             if (NON_TOOL_ITEM_TYPES.has(itemType))
@@ -5894,6 +5972,9 @@ function createKimiTranslator(maxChars) {
                                     ref.truncated = true;
                             }
                             out.push({ kind: 'activity-start', at, activity: ref });
+                            const steps = planFromTool('kimi', name, args);
+                            if (steps !== undefined)
+                                out.push({ kind: 'plan', at, steps });
                         }
                     }
                 }
@@ -7155,6 +7236,7 @@ class JobWriter {
     pendingViews = new Map();
     writtenViews = new Map();
     lastTeamFlushMs = 0;
+    planBody = null;
     constructor(options) {
         this.repo = options.repo;
         this.jobId = options.jobId;
@@ -7376,6 +7458,21 @@ class JobWriter {
             catch { }
         }
     }
+    /** Every change is written at once: plans change rarely, and a throttled last update could be lost at exit. */
+    onPlan(at, steps) {
+        if (this.finished || this.manifest === null)
+            return;
+        const body = JSON.stringify(steps);
+        if (body === this.planBody)
+            return;
+        const nowMs = Date.parse(at);
+        const plan = { schema: 1, steps, updatedAt: Number.isNaN(nowMs) ? Date.now() : nowMs };
+        try {
+            writeJsonAtomic(jobFile(this.repo, this.jobId, FILES.plan), plan);
+            this.planBody = body;
+        }
+        catch { }
+    }
     flushTeam() {
         if (!this.teamDirty || this.team === null)
             return;
@@ -7404,6 +7501,9 @@ class JobWriter {
                 return;
             case 'team':
                 this.onTeam(event.at, event.team, event.views);
+                return;
+            case 'plan':
+                this.onPlan(event.at, event.steps);
                 return;
             case 'started':
                 this.onStarted(event);

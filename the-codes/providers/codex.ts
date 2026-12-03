@@ -118,6 +118,7 @@ import { DEFAULT_DISCOVERY_TIMEOUT_MS, configDir, errMessage, parseTomlTopLevel,
 import type { RunFn } from './discovery.ts';
 import path from 'node:path';
 import { noResultText, stderrClause } from './failure-text.ts';
+import { planFromCodexItems } from './plan.ts';
 
 export function codexBinary(): string {
   return process.env['AGENT_SMITH_CODEX_BIN'] ?? 'codex';
@@ -461,6 +462,8 @@ export function createCodexTranslator(maxChars: number): CodexTranslator {
       if (itemType === 'todo_list') {
         answer.tool(itemType);
         out.push({ kind: 'notice', at, level: 'info', message: 'codex updated its todo list', raw: item });
+        const steps = planFromCodexItems(item['items']);
+        if (steps !== undefined) out.push({ kind: 'plan', at, steps });
         return out;
       }
 

@@ -1,11 +1,12 @@
 import type { UiComponents } from 'claude-code';
-import type { ActivityEvent, MemberView, RadarJob, TeamMember, TeamMemberState } from '../types/index.d.ts';
+import type { ActivityEvent, MemberView, Plan, RadarJob, TeamMember, TeamMemberState } from '../types/index.d.ts';
 import type { ForgeDetail } from './canonical.ts';
 import { changedFilesPhrase, condenseTimeline, forgeList, isLive, needsAttention, paneChecksLabel, priorTurnSummary, scopeLine, statusLine, timelineGroupLabel, workerHead, workerHeading, workerLivenessLine, workerStatus, type TimelineItem } from './dashboard.ts';
 import { effectiveStart, elapsed, failureWords, isTerminal, oneLine, pendingSteersLabel, pickColor, pickGlyph, prettyJson, sanitizeText } from './format.ts';
 import { classify, progressSummaryLine } from './progress.ts';
 import { hasTeam, memberMark, sortMembers, teamHeaderLine, type MemberMark } from './team.ts';
 import { memberDetailLine, memberHeading, memberRow, teamColumns, TEAM_KEYS, TEAM_ROWS } from './team-view.ts';
+import { planHasMore, planLines, PLAN_TOOLS } from './plan-view.ts';
 
 export interface ViewActions {
   pick(job: RadarJob): Promise<void>;
@@ -17,13 +18,14 @@ export interface ViewActions {
   close(): Promise<void>;
   member(id: string): Promise<void>;
   team(): Promise<void>;
+  plan?(): Promise<void>;
   memberBack(): Promise<void>;
   scope?(next: 'session' | 'all'): Promise<void>;
 }
 export interface ViewOptions {
   width: number; now: number; colour: boolean; page: number; scope: 'session' | 'all';
   following: boolean; taskOpen: boolean; tools: readonly string[];
-  pinnedTurnId: string | null; teamOpen: boolean;
+  pinnedTurnId: string | null; teamOpen: boolean; planOpen?: boolean;
 }
 
 const PAGE_SIZE = 9;
@@ -89,7 +91,9 @@ export function renderWorker(W: UiComponents, d: ForgeDetail, o: ViewOptions, a:
   const storedTexts=new Set((job.messages??[]).map(m => oneLine(m.text)).filter(Boolean));
   const taskOneLine=oneLine(taskMessage);
   let suppressedFirstTaskMsg=false;
+  const plan=job.plan&&job.plan.steps.length>0?job.plan:null;
   const visibleTimeline=d.timeline.filter(event => {
+    if (plan!==null&&event.kind==='tool'&&PLAN_TOOLS.has(event.tool)) return false;
     if (event.kind==='message') {
       const eventLine=oneLine(event.text);
       if (storedTexts.size>0) {
@@ -130,18 +134,30 @@ export function renderWorker(W: UiComponents, d: ForgeDetail, o: ViewOptions, a:
         <Text bold wrap="truncate-end">● Result</Text>
         {job.report?.trim()?<Markdown text={sanitizeText(job.report)}/>:<Text dimColor wrap="wrap">No report was written.</Text>}
       </Box>
-      : !o.following && <Text dimColor wrap="truncate-end">Paused. Scroll to the bottom to follow again.</Text>}
+      : plan!==null && planBlock(W,plan,false,visibleTimeline.length>0?resultGap(W,visibleTimeline,o):<Box key="plan-gap"><Text> </Text></Box>,o)}
+    {!isTerminal(job.status) && !o.following && <Text dimColor wrap="truncate-end">Paused. Scroll to the bottom to follow again.</Text>}
     {failing.map((check,i) => <Box key={`check-${i}`} flexDirection="column">
       <Text color={o.colour?'red':undefined} wrap="wrap">{sanitizeText([`✗ ${oneLine(check.name)}`,check.timedOut?'timed out':null,check.signal?`signal ${oneLine(check.signal)}`:null,
         check.skipped?`skipped: ${oneLine(check.skipped)}`:null,check.reason?oneLine(check.reason):null].filter(Boolean).join(' · '))}</Text>
       {check.outputTail && <Text dimColor wrap="wrap">{sanitizeText(check.outputTail)}</Text>}
     </Box>)}
+    {isTerminal(job.status) && plan!==null && planBlock(W,plan,true,<Box key="plan-gap"><Text> </Text></Box>,o)}
     <Box flexDirection="row" gap={2}>
       <Button key="task" plain label="Task" hotkey="t" onPress={a.task} />
+      {plan!==null && a.plan && planHasMore(plan,isTerminal(job.status)) && <Button key="plan" plain label="Plan" hotkey="p" onPress={a.plan} />}
       {hasTeam(job.team) && job.team.members.length > TEAM_ROWS && <Button key="team" plain label="Team" hotkey="m" onPress={a.team} />}
       <Button key="back" plain label="Back" hotkey="b" onPress={a.back} />
       <Button key="close" plain label="Close" hotkey="x" onPress={a.close} />
     </Box>
+  </Box>;
+}
+
+function planBlock(W: UiComponents, plan: Plan, terminal: boolean, gap: JSX.Element | null, o: ViewOptions): JSX.Element {
+  const {Box,Text}=W;
+  return <Box key="plan-section" flexDirection="column">
+    {gap}
+    {planLines(plan,{terminal,open:o.planOpen===true,width:o.width}).map((line,i) =>
+      <Text key={`plan-${i}`} bold={line.bold===true} dimColor={line.dim} wrap="truncate-end">{line.text}</Text>)}
   </Box>;
 }
 

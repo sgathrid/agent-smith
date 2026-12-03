@@ -38,6 +38,7 @@ import type { RunFn } from './discovery.ts';
 import { noResultText, stderrClause } from './failure-text.ts';
 import { createAnswer, emptyResponseVerdict, type Answer } from './answer.ts';
 import path from 'node:path';
+import { planFromTool } from './plan.ts';
 
 export function kimiBinary(): string {
   return process.env['AGENT_SMITH_KIMI_BIN'] ?? 'kimi';
@@ -282,6 +283,8 @@ export function createKimiTranslator(maxChars: number): KimiTranslator {
                 if (input.truncated) ref.truncated = true;
               }
               out.push({ kind: 'activity-start', at, activity: ref });
+              const steps = planFromTool('kimi', name, args);
+              if (steps !== undefined) out.push({ kind: 'plan', at, steps });
             }
           }
         }
