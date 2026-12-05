@@ -55,7 +55,7 @@ describe('the plan block (renderWorker)', () => {
   test('live: two lines after one blank, last before the buttons; plan-tool rows fold out of the timeline', async ($, on) => {
     const pane = await draw($, on, (W) => renderWorker(W, detail(job({ plan: PLAN })), options(), actions));
     const t = await texts(pane);
-    expect(tail(t, 3)).toEqual([' ', 'Plan 2/4 ✓✓◐○', '◐ Implement all 7 fix-round items']);
+    expect(tail(t, 3)).toEqual([' ', 'Plan 2/4 ✓ ✓ ⏺ ○', '⏺ Implement all 7 fix-round items']);
     const l = await labels(pane);
     expect(l).not.toContainEqual(expect.stringMatching(/^✓ plan|update_steps/));
     expect(l).toContain('✓ reading');
@@ -64,8 +64,8 @@ describe('the plan block (renderWorker)', () => {
 
   test('p lists every step', async ($, on) => {
     const pane = await draw($, on, (W) => renderWorker(W, detail(job({ plan: PLAN })), options({ planOpen: true }), actions));
-    expect(tail(await texts(pane), 5)).toEqual(['Plan 2/4 ✓✓◐○', '✓ Write fix-round tests first', '✓ Verify new tests fail on base',
-      '◐ Implement all 7 fix-round items', '○ Run all checks and commit']);
+    expect(tail(await texts(pane), 5)).toEqual(['Plan 2/4 ✓ ✓ ⏺ ○', '✓ Write fix-round tests first', '✓ Verify new tests fail on base',
+      '⏺ Implement all 7 fix-round items', '○ Run all checks and commit']);
   });
 
   test('ended: below the Result, one line saying where it stopped', async ($, on) => {
@@ -126,7 +126,7 @@ describe('the pane with a real job directory (needs the plan reader)', () => {
     await $.session.start({ surface: 'terminal', isInteractive: true, cwd: '/work' } as never);
     await $.command.run({ command: 'forge', args: 'w' });
     const pane = await $.ui.mount(PANE_TARGET);
-    expect(await texts(pane)).toContain('Plan 2/4 ✓✓◐○');
+    expect(await texts(pane)).toContain('Plan 2/4 ✓ ✓ ⏺ ○');
     expect(await texts(pane)).not.toContain('○ Run all checks and commit');
     await pane.press({ key: 'plan' });
     expect(await texts(pane)).toContain('○ Run all checks and commit');

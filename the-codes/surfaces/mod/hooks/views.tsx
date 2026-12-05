@@ -1,5 +1,5 @@
 import type { UiComponents } from 'claude-code';
-import type { ActivityEvent, MemberView, Plan, RadarJob, TeamMember, TeamMemberState } from '../types/index.d.ts';
+import type { ActivityEvent, MemberView, Plan, PlanStepState, RadarJob, TeamMember, TeamMemberState } from '../types/index.d.ts';
 import type { ForgeDetail } from './canonical.ts';
 import { changedFilesPhrase, condenseTimeline, forgeList, isLive, needsAttention, paneChecksLabel, priorTurnSummary, scopeLine, statusLine, timelineGroupLabel, workerHead, workerHeading, workerLivenessLine, workerStatus, type TimelineItem } from './dashboard.ts';
 import { effectiveStart, elapsed, failureWords, isTerminal, oneLine, pendingSteersLabel, pickColor, pickGlyph, prettyJson, sanitizeText } from './format.ts';
@@ -157,8 +157,16 @@ function planBlock(W: UiComponents, plan: Plan, terminal: boolean, gap: JSX.Elem
   return <Box key="plan-section" flexDirection="column">
     {gap}
     {planLines(plan,{terminal,open:o.planOpen===true&&planHasMore(plan,terminal),width:o.width}).map((line,i) =>
-      <Text key={`plan-${i}`} bold={line.bold===true} dimColor={line.dim} wrap="truncate-end">{line.text}</Text>)}
+      <Text key={`plan-${i}`} bold={line.bold===true} dimColor={line.dim} wrap="truncate-end">
+        {line.parts.map((part,j) => part.state!==undefined && o.colour
+          ? <Text key={String(j)} color={planColor(part.state)} wrap="truncate-end">{part.text}</Text>
+          : part.text)}
+      </Text>)}
   </Box>;
+}
+
+function planColor(state: PlanStepState): 'blue' | 'green' | 'red' | undefined {
+  return state==='active'?'blue':state==='done'?'green':state==='failed'?'red':undefined;
 }
 
 function teamSection(W: UiComponents, all: readonly TeamMember[], o: ViewOptions, a: ViewActions): JSX.Element {

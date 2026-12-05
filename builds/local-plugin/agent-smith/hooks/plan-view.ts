@@ -6,15 +6,31 @@ export const PLAN_TOOLS: ReadonlySet<string> = new Set(['update_steps', 'TodoLis
 export const PLAN_STRIP_MAX = 12;
 export const PLAN_OPEN_ROWS = 8;
 
-const GLYPH: Readonly<Record<PlanStepState, string>> = { done: '✓', active: '◐', pending: '○', skipped: '–', failed: '✗' };
+/** The forge's own marks: `⏺` working, `✓` done, `○` waiting, `∙` cancelled, `✗` failed. */
+export const PLAN_GLYPH: Readonly<Record<PlanStepState, string>> = { done: '✓', active: '⏺', pending: '○', skipped: '∙', failed: '✗' };
+const GLYPH = PLAN_GLYPH;
 /** The phrase a plan-tool call leaves at the head of a worker's activity, which the band's plan count already says. */
 const PLAN_ACTIVITY = /^(?:plan \d+\/\d+ done|updating plan|using (?:update_steps|TodoList))(?: · |$)/;
 
+/** A run of a plan line; a glyph run names its step state so the view can colour it. */
+export interface PlanPart {
+  readonly text: string;
+  readonly state?: PlanStepState;
+}
+
 export interface PlanLine {
   readonly text: string;
+  readonly parts: readonly PlanPart[];
   readonly dim: boolean;
   readonly bold?: boolean;
 }
+
+const line = (parts: readonly PlanPart[], w: number, dim: boolean, bold?: boolean): PlanLine => {
+  const text = oneLine(parts.map((p) => p.text).join(''), w);
+  return bold === undefined ? { text, parts, dim } : { text, parts, dim, bold };
+};
+const glyph = (state: PlanStepState): PlanPart => ({ text: GLYPH[state], state });
+const stepParts = (s: PlanStep): PlanPart[] => [glyph(s.state), { text: ` ${s.title}` }];
 
 const settled = (s: PlanStep): boolean => s.state === 'done' || s.state === 'skipped' || s.state === 'failed';
 const count = (steps: readonly PlanStep[], state: PlanStepState): number => steps.filter((s) => s.state === state).length;
@@ -41,30 +57,34 @@ export function withoutPlanActivity(activity: string): string {
  * stopped. Open: every step, settled ones folded once the list runs long.
  */
 export function planLines(plan: Plan, o: { terminal: boolean; open: boolean; width: number }): PlanLine[] {
-  const head = `Plan ${count(plan.steps, 'done')}/${plan.steps.length}`;
+  const head: PlanPart = { text: `Plan ${count(plan.steps, 'done')}/${plan.steps.length}` };
   const w = Math.max(1, o.width);
-  const strip = plan.steps.length <= PLAN_STRIP_MAX ? ` ${plan.steps.map((s) => GLYPH[s.state]).join('')}` : '';
-  if (o.open) return [{ text: oneLine(`${head}${strip}`, w), dim: false, bold: true }, ...openRows(plan.steps, w)];
+  const strip: PlanPart[] = plan.steps.length <= PLAN_STRIP_MAX
+    ? plan.steps.flatMap((s) => [{ text: ' ' }, glyph(s.state)])
+    : [];
+  if (o.open) return [line([head, ...strip], w, false, true), ...openRows(plan.steps, w)];
   if (allSettled(plan)) {
     const failed = count(plan.steps, 'failed');
-    return [{ text: oneLine(failed > 0 ? `${head} · ${failed} failed` : `${head} ✓`, w), dim: o.terminal, bold: !o.terminal }];
+    const tail: PlanPart[] = failed > 0 ? [{ text: ` · ${failed} failed` }] : [{ text: ' ' }, glyph('done')];
+    return [line([head, ...tail], w, o.terminal, !o.terminal)];
   }
   const now = current(plan);
-  if (o.terminal) return [{ text: oneLine(`${head} · stopped at: ${now?.title ?? ''}`, w), dim: false, bold: true }];
-  const first: PlanLine = { text: oneLine(`${head}${strip}`, w), dim: false, bold: true };
+  if (o.terminal) return [line([head, { text: ` · stopped at: ${now?.title ?? ''}` }], w, false, true)];
+  const first = line([head, ...strip], w, false, true);
   if (now === undefined) return [first];
-  return [first, { text: oneLine(`${GLYPH[now.state]} ${now.title}`, w), dim: now.state !== 'active' }];
+  return [first, line(stepParts(now), w, now.state !== 'active')];
 }
 
 function folded(steps: readonly PlanStep[], w: number): PlanLine[] {
-  const parts = [['done', '✓'], ['skipped', '–'], ['failed', '✗']] as const;
-  const text = parts.map(([state, g]) => [count(steps, state), g, state] as const).filter(([n]) => n > 0)
-    .map(([n, g, state]) => `${g} ${n} ${state}`).join(' · ');
-  return text === '' ? [] : [{ text: oneLine(text, w), dim: true }];
+  const states = (['done', 'skipped', 'failed'] as const).filter((state) => count(steps, state) > 0);
+  if (states.length === 0) return [];
+  const parts = states.flatMap((state, i): PlanPart[] =>
+    [...(i > 0 ? [{ text: ' · ' }] : []), glyph(state), { text: ` ${count(steps, state)} ${state}` }]);
+  return [line(parts, w, true)];
 }
 
 function openRows(steps: readonly PlanStep[], w: number): PlanLine[] {
-  const row = (s: PlanStep): PlanLine => ({ text: oneLine(`${GLYPH[s.state]} ${s.title}`, w), dim: settled(s) });
+  const row = (s: PlanStep): PlanLine => line(stepParts(s), w, settled(s));
   if (steps.length <= PLAN_OPEN_ROWS) return steps.map(row);
   const rest = steps.filter((s) => !settled(s));
   if (rest.length === 0) {
@@ -77,7 +97,7 @@ function openRows(steps: readonly PlanStep[], w: number): PlanLine[] {
   const ordered = active >= room ? [rest[active]!, ...rest.filter((_, i) => i !== active)] : rest;
   const shown = ordered.length <= room + 1 ? ordered : ordered.slice(0, room);
   out.push(...shown.map(row));
-  if (shown.length < ordered.length) out.push({ text: `+${ordered.length - shown.length} more`, dim: true });
+  if (shown.length < ordered.length) out.push(line([{ text: `+${ordered.length - shown.length} more` }], w, true));
   return out;
 }
 
