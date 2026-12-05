@@ -13,13 +13,20 @@ const text = (p: Plan, o: Partial<{ terminal: boolean; open: boolean; width: num
   planLines(p, { terminal: false, open: false, width: 60, ...o }).map((l) => l.text);
 
 test('live, closed: count with a glyph strip, then the current step', () => {
-  assert.deepEqual(text(plan('done', 'done', 'active', 'pending')), ['Plan 2/4 ✓✓◐○', '◐ Step 3']);
+  assert.deepEqual(text(plan('done', 'done', 'active', 'pending')), ['Plan 2/4 ✓ ✓ ⏺ ○', '⏺ Step 3']);
 });
 
 test('codex has no active step: the next one, dimmed', () => {
   const lines = planLines(plan('done', 'pending', 'pending'), { terminal: false, open: false, width: 60 });
   assert.equal(lines[1]!.text, '○ Step 2');
   assert.equal(lines[1]!.dim, true);
+});
+
+test('glyph runs carry their step state so the view can colour them like the forge', () => {
+  const [head, step] = planLines(plan('done', 'active', 'failed', 'pending'), { terminal: false, open: false, width: 60 });
+  assert.deepEqual(head!.parts.filter((p) => p.state !== undefined).map((p) => [p.text, p.state]),
+    [['✓', 'done'], ['⏺', 'active'], ['✗', 'failed'], ['○', 'pending']]);
+  assert.deepEqual(step!.parts, [{ text: '⏺', state: 'active' }, { text: ' Step 2' }]);
 });
 
 test('a long plan drops the strip; titles fit the width', () => {
@@ -34,21 +41,21 @@ test('all done is one line; an ended unfinished plan says where it stopped', () 
 });
 
 test('open lists every step; past the row budget done steps fold and the tail says how many more', () => {
-  assert.deepEqual(text(plan('done', 'active', 'pending'), { open: true }), ['Plan 1/3 ✓◐○', '✓ Step 1', '◐ Step 2', '○ Step 3']);
+  assert.deepEqual(text(plan('done', 'active', 'pending'), { open: true }), ['Plan 1/3 ✓ ⏺ ○', '✓ Step 1', '⏺ Step 2', '○ Step 3']);
   const many = text(plan('done', 'done', 'done', 'done', 'done', 'active', ...Array<PlanStepState>(10).fill('pending')), { open: true });
   assert.equal(many[1], '✓ 5 done');
-  assert.equal(many[2], '◐ Step 6');
+  assert.equal(many[2], '⏺ Step 6');
   assert.equal(many.at(-1), '+5 more');
   assert.equal(many.length - 1, PLAN_OPEN_ROWS);
 });
 
 test('open, long: skipped and failed fold apart from done; an all-settled list still shows titles; a late active step stays in view', () => {
   const mixed = text(plan('done', 'done', 'done', 'skipped', 'skipped', 'failed', 'active', 'pending', 'pending', 'pending'), { open: true });
-  assert.equal(mixed[1], '✓ 3 done ∙ – 2 skipped ∙ ✗ 1 failed'.replace(/∙/g, '·'));
+  assert.equal(mixed[1], '✓ 3 done · ∙ 2 skipped · ✗ 1 failed');
   const allDone = text(plan(...Array<PlanStepState>(10).fill('done')), { open: true });
   assert.deepEqual(allDone.slice(1), ['✓ 3 done', ...[4, 5, 6, 7, 8, 9, 10].map((n) => `✓ Step ${n}`)]);
   const late = text(plan(...Array<PlanStepState>(8).fill('pending'), 'active', 'pending'), { open: true });
-  assert.equal(late[1], '◐ Step 9');
+  assert.equal(late[1], '⏺ Step 9');
   assert.equal(late.length - 1, PLAN_OPEN_ROWS);
 });
 
