@@ -31,7 +31,7 @@ export const MODE_PRESETS: Readonly<Record<Mode, ModePreset>> = Object.freeze({
   },
   review: {
     description: 'Read-only review: report defects, missed cases and unsupported claims.',
-    guidance: "Find problems; don't fix them. Give each defect or unsupported claim with evidence (file:line, a failing input or command). Skip style nits unless asked.",
+    guidance: "Find problems; don't fix them. Give each defect or unsupported claim with evidence (file:line, a failing input or command). Skip style nits unless asked. No findings is a valid answer.",
     readOnly: true,
     runsCommands: false,
   },

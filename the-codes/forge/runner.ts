@@ -218,7 +218,7 @@ export function buildStagePrompt(args: {
 
   if (args.continuation !== undefined) {
     parts.push(
-      `CONTINUE, DO NOT RESTART. This is attempt ${args.attempt} at stage '${args.stage.name}'. ` +
+      `This is attempt ${args.attempt} at stage '${args.stage.name}'. ` +
       (args.canResumeTranscript === false
         ? 'Keep the previous attempt’s repository changes and use the supplied failure context; the prior provider session cannot be resumed.'
         : 'Your previous attempt already did work you should keep; resume from where you stopped rather than re-reading the repository from scratch.'),
@@ -229,9 +229,15 @@ export function buildStagePrompt(args: {
     );
   }
 
+  // The service prepends the worker brief, whose review/moderate guidance says to
+  // leave the files as they are. A stage still has to write its artifact, so say
+  // which write is allowed instead of leaving the two instructions to collide.
+  const mode = args.stage.role ?? args.stage.name;
+  const readOnly = isMode(mode) && MODE_PRESETS[mode].readOnly;
   parts.push(
     `SOURCE WORKSPACE: ${args.workDir}`,
-    'Search, run commands and make any code changes in the source workspace. The output artifact directory is only for stage handoff files.',
+    (readOnly ? 'Search and run commands' : 'Search, run commands and make any code changes') +
+      ' in the source workspace. The output artifact directory is only for stage handoff files.',
     '',
     args.stage.prompt ?? `Carry out the '${args.stage.name}' stage and write your findings to result.md.`,
   );
@@ -259,17 +265,11 @@ export function buildStagePrompt(args: {
     }
   }
 
-  // The service prepends the worker brief, whose review/moderate guidance says to
-  // leave the files as they are. A stage still has to write its artifact, so say
-  // which write is allowed instead of leaving the two instructions to collide.
-  const mode = args.stage.role ?? args.stage.name;
-  const readOnly = isMode(mode) && MODE_PRESETS[mode].readOnly;
   parts.push(
     '',
     'OUTPUT ARTIFACT (separate from the source workspace):',
     ...(readOnly
-      ? ['This is a read-only stage: leave every file in the source workspace as it is. ' +
-         'Writing the output artifact below is your only permitted write, and it is where your findings go.']
+      ? ['This stage is read-only apart from the output artifact below, where your findings go.']
       : []),
     `Write your full answer to ${stageArtifactPath(args.artifactRoot ?? args.workDir, args.stage.name, args.stage.resultPath)}. ` +
       'That file is what the next stage reads; a summary you say in prose is not.',

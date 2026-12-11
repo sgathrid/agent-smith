@@ -8100,7 +8100,7 @@ const MODE_PRESETS = Object.freeze({
     },
     review: {
         description: 'Read-only review: report defects, missed cases and unsupported claims.',
-        guidance: "Find problems; don't fix them. Give each defect or unsupported claim with evidence (file:line, a failing input or command). Skip style nits unless asked.",
+        guidance: "Find problems; don't fix them. Give each defect or unsupported claim with evidence (file:line, a failing input or command). Skip style nits unless asked. No findings is a valid answer.",
         readOnly: true,
         runsCommands: false,
     },
@@ -9168,12 +9168,18 @@ function safeStageDefault(root, stage) {
 function buildStagePrompt(args) {
     const parts = [];
     if (args.continuation !== undefined) {
-        parts.push(`CONTINUE, DO NOT RESTART. This is attempt ${args.attempt} at stage '${args.stage.name}'. ` +
+        parts.push(`This is attempt ${args.attempt} at stage '${args.stage.name}'. ` +
             (args.canResumeTranscript === false
                 ? 'Keep the previous attempt’s repository changes and use the supplied failure context; the prior provider session cannot be resumed.'
                 : 'Your previous attempt already did work you should keep; resume from where you stopped rather than re-reading the repository from scratch.'), '', 'What went wrong last time:', appendBounded('', args.continuation.appendedContext, 6_000), '');
     }
-    parts.push(`SOURCE WORKSPACE: ${args.workDir}`, 'Search, run commands and make any code changes in the source workspace. The output artifact directory is only for stage handoff files.', '', args.stage.prompt ?? `Carry out the '${args.stage.name}' stage and write your findings to result.md.`);
+    // The service prepends the worker brief, whose review/moderate guidance says to
+    // leave the files as they are. A stage still has to write its artifact, so say
+    // which write is allowed instead of leaving the two instructions to collide.
+    const mode = args.stage.role ?? args.stage.name;
+    const readOnly = isMode(mode) && MODE_PRESETS[mode].readOnly;
+    parts.push(`SOURCE WORKSPACE: ${args.workDir}`, (readOnly ? 'Search and run commands' : 'Search, run commands and make any code changes') +
+        ' in the source workspace. The output artifact directory is only for stage handoff files.', '', args.stage.prompt ?? `Carry out the '${args.stage.name}' stage and write your findings to result.md.`);
     if (args.inputs.length > 0) {
         parts.push('', 'INPUTS FROM UPSTREAM STAGES (the artefacts themselves, not summaries of them):');
         let budget = TOTAL_INLINE_CHARS;
@@ -9192,14 +9198,8 @@ function buildStagePrompt(args) {
             parts.push('', `--- from stage '${input.stage}' (${found.from})${found.truncated ? ' [truncated]' : ''} ---`, found.text);
         }
     }
-    // The service prepends the worker brief, whose review/moderate guidance says to
-    // leave the files as they are. A stage still has to write its artifact, so say
-    // which write is allowed instead of leaving the two instructions to collide.
-    const mode = args.stage.role ?? args.stage.name;
-    const readOnly = isMode(mode) && MODE_PRESETS[mode].readOnly;
     parts.push('', 'OUTPUT ARTIFACT (separate from the source workspace):', ...(readOnly
-        ? ['This is a read-only stage: leave every file in the source workspace as it is. ' +
-                'Writing the output artifact below is your only permitted write, and it is where your findings go.']
+        ? ['This stage is read-only apart from the output artifact below, where your findings go.']
         : []), `Write your full answer to ${stageArtifactPath(args.artifactRoot ?? args.workDir, args.stage.name, args.stage.resultPath)}. ` +
         'That file is what the next stage reads; a summary you say in prose is not.');
     return parts.join('\n');

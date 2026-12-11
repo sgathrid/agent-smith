@@ -383,7 +383,7 @@ test('a steer continuation that starts fresh does not list the worker\'s own edi
   const turn1Ready = ctrl.nextTurn();
   const { done } = await service.spawnTracked({ mode: 'implement', name: 'worker-dirty', prompt: 'Edit src.ts.' });
   const turn1 = await turn1Ready;
-  assert.match(turn1.spec.prompt, /Already modified before you started[^\n]*pre\.ts/);
+  assert.match(turn1.spec.prompt, /Uncommitted before you started[^\n]*pre\.ts/);
   writeFileSync(path.join(repo, 'src.ts'), 'export const x = 1;\n');
   const turn2Ready = ctrl.nextTurn();
   await service.followUp({ worker: 'worker-dirty', prompt: 'Also add y.' });

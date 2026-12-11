@@ -24,7 +24,7 @@ Follow `${CLAUDE_PLUGIN_ROOT}/shared/briefing.md#scale` when choosing. Say which
 
 ## Brief the reviewers
 
-Every reviewer gets the same brief (`${CLAUDE_PLUGIN_ROOT}/shared/briefing.md#brief`): the intent, the diff, where to find context, and the rubric file. Reviewers are read-only and spawn nothing. Tell them that "no findings" is a valid result, that praise is not wanted, and that every finding must show the execution path or input that triggers it, with file:line and a severity. Diversity comes from different models; do not hand out personas.
+Every reviewer gets the same brief (`${CLAUDE_PLUGIN_ROOT}/shared/briefing.md#brief`): the intent, the diff, where to find context, and the rubric file. Reviewers are read-only. Tell them that "no findings" is a valid result, that praise is not wanted, and that every finding must show the execution path or input that triggers it, with file:line and a severity. Diversity comes from different models; do not hand out personas.
 
 ## Verify every finding
 
