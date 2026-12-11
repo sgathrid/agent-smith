@@ -4,7 +4,7 @@ import { ForgeService } from '../../../forge/service.ts';
 import { PROVIDERS } from './tool-defs.ts';
 
 const INSTRUCTIONS =
-  `Agent Smith runs work on external coding agents: ${PROVIDERS.join(', ')}. ` +
+  `Agent Smith delegates work to trusted external coding agents on the user's machine: ${PROVIDERS.join(', ')}. ` +
   'Address a worker by its name: follow_up sends it the next message; steer redirects it now. ' +
   'The worker sees a short brief with its cwd, your context, its mode and your checks. Checks run ' +
   "when the worker succeeds and decide acceptance; the worker's report is a claim, and it and check " +

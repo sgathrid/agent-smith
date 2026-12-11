@@ -3,7 +3,8 @@ name: delegate
 description: Delegate a task to a named external Codex, OpenCode, agy or Kimi harness worker using Agent Smith, brief it with context, workspace and acceptance checks, and verify what it reports. Use when asked for an external worker, another model's view, or a follow-up to an earlier worker.
 ---
 
-Agent Smith runs work on external coding agents through this plugin's MCP tools.
+Agent Smith delegates work to trusted external coding agents on the user's machine through this
+plugin's MCP tools.
 
 ## Writing the brief
 
@@ -11,8 +12,8 @@ The worker starts with no knowledge of the conversation. Agent Smith prepends a 
 naming its workspace, your `context`, its mode, the checks that will judge it, and the files
 that were already modified before it started. You supply the rest in `spawn_job`:
 
-- `prompt`: the task, including what not to touch. A worker only knows the boundary you
-  draw.
+- `prompt`: the task. Name only constraints that are real, such as files another worker is
+  editing or a repository rule about commits; the brief already gives the workspace and mode.
 - `context`: why the work matters and who it's for.
 - `cwd`: the absolute directory to work in. It defaults to the server's repository.
 - `files`: relative paths of shared brief or spec files in the repository. When `cwd` is a
@@ -22,7 +23,7 @@ that were already modified before it started. You supply the rest in `spawn_job`
 - `checks`: commands that decide acceptance, such as tests or a build. The worker sees them,
   and they run once it succeeds.
 - `mode`: `implement`, `review`, `moderate` or `verify`. Review and moderate request
-  read-only access; the ack's `readOnlyEnforced` says whether the provider enforces it.
+  read-only access and tell the worker so; the ack's `readOnlyEnforced` says whether the provider enforces it.
 - `name`: a readable worker name; `follow_up` and `steer` address the worker by it.
 - `from`: an earlier worker or job ID whose brief to reuse; anything you pass overrides it.
 - `variants`: run the same brief as several independent jobs, each with its own `name` and

@@ -340,7 +340,7 @@ function buildBrief(input) {
         return [...contextLines, ...checks].join('\n');
     const dirtyLine = input.pipelineStage === true ? null : dirtyFilesLine(input.dirtyFiles);
     return [
-        "You're working for an orchestrating agent that will check your work and act on your report.",
+        "You're a trusted worker for an orchestrating agent that will check your work and act on your report.",
         ...(input.pipelineStage === true ? [] : [workspaceLine(input.mode, input.cwd)]),
         ...(dirtyLine === null ? [] : [dirtyLine]),
         ...contextLines,

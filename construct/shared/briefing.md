@@ -12,7 +12,6 @@ Every handoff is a written brief a newcomer could act on. It holds:
 - The shape of the deliverable, in a sentence.
 - The evidence each claim needs (file:line, a command and its output, a reproduction).
 - "No findings is a valid answer." Without this line, helpers invent findings.
-- "Do the work yourself; start no helpers of your own." Only the top-level session delegates.
 
 Skip checklists and option menus. A helper with a clear goal judges better than one following steps.
 
