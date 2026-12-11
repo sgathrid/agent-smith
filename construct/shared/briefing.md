@@ -7,8 +7,7 @@ How the top-level session hands work to a helper and takes it back.
 Every handoff is a written brief a newcomer could act on. It holds:
 - The goal and why it matters.
 - The facts that bear on it: paths, symbols, what you already ruled out.
-- Scope: read-only, or exactly what it may write.
-- Constraints that are real. Leave out preferences dressed as rules.
+- Constraints that are real, each with its reason (another helper is editing these files). Leave out preferences dressed as rules.
 - The shape of the deliverable, in a sentence.
 - The evidence each claim needs (file:line, a command and its output, a reproduction).
 - "No findings is a valid answer." Without this line, helpers invent findings.

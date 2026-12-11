@@ -297,7 +297,7 @@ async function getCatalogs(options = {}) {
 function workspaceLine(mode, cwd) {
     if (mode === 'review' || mode === 'moderate')
         return `Workspace: ${cwd}.`;
-    return `Workspace: ${cwd}. Make changes only inside it; edits elsewhere go unreviewed.`;
+    return `Workspace: ${cwd}. Edits outside it go unreviewed.`;
 }
 function dirtyFilesLine(dirtyFiles) {
     if (dirtyFiles === undefined || dirtyFiles.length === 0)
@@ -305,7 +305,7 @@ function dirtyFilesLine(dirtyFiles) {
     const shown = dirtyFiles.slice(0, DIRTY_FILES_CAP);
     const rest = dirtyFiles.length - shown.length;
     const list = rest > 0 ? `${shown.join(', ')}, and ${rest} more` : shown.join(', ');
-    return `Already modified before you started; not yours, leave them unless the task says otherwise: ${list}`;
+    return `Uncommitted before you started, so not your changes: ${list}`;
 }
 function checkLine(check) {
     const command = check.command.includes('`') ? check.command : `\`${check.command}\``;
@@ -348,7 +348,7 @@ function buildBrief(input) {
         ...(input.preset === undefined ? [] : [input.preset.guidance]),
         'Start your report with `Status: DONE`, `Status: DONE_WITH_CONCERNS` or `Status: BLOCKED`. ' +
             "Only claim what you can point to (command output, file contents, a diff); say what you couldn't verify. " +
-            'If the task conflicts with what you find, say so rather than guess.',
+            "If the task doesn't fit what you find, adapt and say how.",
     ].join('\n');
 }
 const SLASH_COMMAND_RE = /^\s*(\/[A-Za-z0-9_:-]+)(?=\s|$)/;

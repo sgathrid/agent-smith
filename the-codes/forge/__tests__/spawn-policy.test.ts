@@ -202,7 +202,7 @@ test('workspace, checks, and closing lines vary by mode as specified', () => {
   const checks = [{ name: 'unit', command: 'npm test' }];
   const skipSuites = "Don't run the slow ones yourself; while iterating, run only the tests your change touches.";
   const impl = buildBrief({ mode: 'implement', preset: MODE_PRESETS.implement, cwd: '/w', checks });
-  assert.ok(impl.includes('Workspace: /w. Make changes only inside it; edits elsewhere go unreviewed.'));
+  assert.ok(impl.includes('Workspace: /w. Edits outside it go unreviewed.'));
   assert.ok(impl.includes('These checks run automatically after you finish and decide acceptance:'));
   assert.ok(impl.includes(skipSuites));
   assert.ok(impl.includes('Start your report with `Status: DONE`, `Status: DONE_WITH_CONCERNS` or `Status: BLOCKED`.'));
@@ -215,18 +215,18 @@ test('workspace, checks, and closing lines vary by mode as specified', () => {
 
   const rev = buildBrief({ mode: 'review', preset: MODE_PRESETS.review, cwd: '/w', checks });
   assert.ok(rev.includes('\nWorkspace: /w.\n'));
-  assert.equal(rev.includes('Make changes only inside it'), false);
+  assert.equal(rev.includes('Edits outside it'), false);
   assert.ok(rev.includes('These run after you finish; report their result if you run them:'));
   assert.equal(rev.includes(skipSuites), false);
 
   const mod = buildBrief({ mode: 'moderate', preset: MODE_PRESETS.moderate, cwd: '/w', checks });
   assert.ok(mod.includes('\nWorkspace: /w.\n'));
-  assert.equal(mod.includes('Make changes only inside it'), false);
+  assert.equal(mod.includes('Edits outside it'), false);
   assert.ok(mod.includes('These run after you finish; report their result if you run them:'));
   assert.equal(mod.includes(skipSuites), false);
 
   const ver = buildBrief({ mode: 'verify', preset: MODE_PRESETS.verify, cwd: '/w', checks });
-  assert.ok(ver.includes('Workspace: /w. Make changes only inside it; edits elsewhere go unreviewed.'));
+  assert.ok(ver.includes('Workspace: /w. Edits outside it go unreviewed.'));
   assert.ok(ver.includes('These run after you finish; report their result if you run them:'));
   assert.equal(ver.includes(skipSuites), false);
 });
@@ -235,7 +235,7 @@ test('already-dirty files line is capped at 20, omitted on resume/pipeline, and 
   const many = Array.from({ length: 23 }, (_, i) => `f${String(i + 1).padStart(2, '0')}.ts`);
   const syncBrief = buildBrief({ mode: 'implement', preset: MODE_PRESETS.implement, cwd: '/w', dirtyFiles: many });
   assert.ok(syncBrief.includes(
-    `Already modified before you started; not yours, leave them unless the task says otherwise: ${many.slice(0, 20).join(', ')}, and 3 more`,
+    `Uncommitted before you started, so not your changes: ${many.slice(0, 20).join(', ')}, and 3 more`,
   ));
   assert.equal(
     buildBrief({ mode: 'implement', preset: MODE_PRESETS.implement, cwd: '/w', dirtyFiles: many, resuming: true }),
@@ -260,7 +260,7 @@ test('already-dirty files line is capped at 20, omitted on resume/pipeline, and 
   const ack = await service.spawnJob({ mode: 'implement', prompt: 'do the task' });
   await waitFor(() => f.specs.length === 1);
   const sent = f.specs[0]!.prompt;
-  assert.ok(sent.includes('Already modified before you started; not yours, leave them unless the task says otherwise: tracked.ts, untracked.ts'));
+  assert.ok(sent.includes("Uncommitted before you started, so not your changes: tracked.ts, untracked.ts"));
   const view = JSON.parse(readFileSync(path.join(ack.dir, 'view.json'), 'utf8')) as { preamble: string | null; prompt: string };
   assert.equal(`${view.preamble}\n\n${view.prompt}`, sent);
 

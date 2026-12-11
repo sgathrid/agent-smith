@@ -188,15 +188,15 @@ test('a read-only stage is told its artifact is the only permitted write', () =>
     const stagePrompt = buildStagePrompt({ stage: stage({ name }), workDir: work, inputs: [], attempt: 1 });
     const prompt = `${buildBrief({ preset: MODE_PRESETS[name], cwd: work, pipelineStage: true })}\n\n${stagePrompt}`;
     assert.ok(prompt.includes(path.resolve(work, name, 'result.md')));
-    assert.match(stagePrompt, /leave every file in the source workspace as it is/);
-    assert.match(stagePrompt, /only permitted write/);
+    assert.match(stagePrompt, /read-only apart from the output artifact/);
+    assert.doesNotMatch(stagePrompt, /make any code changes/, 'no instruction to edit contradicts the read-only line');
     const guidanceAt = prompt.indexOf(MODE_PRESETS[name].guidance);
-    assert.ok(guidanceAt >= 0 && guidanceAt < prompt.indexOf('only permitted write'), 'the qualification comes after the guidance');
+    assert.ok(guidanceAt >= 0 && guidanceAt < prompt.indexOf('read-only apart from'), 'the qualification comes after the guidance');
   }
   // A custom role that is not a read-only mode keeps the plain wording.
   const implement = buildStagePrompt({ stage: stage({ name: 'implement' }), workDir: work, inputs: [], attempt: 1 });
-  assert.doesNotMatch(implement, /read-only stage/);
-  assert.match(buildStagePrompt({ stage: stage({ name: 'qa', role: 'review' }), workDir: work, inputs: [], attempt: 1 }), /read-only stage/);
+  assert.doesNotMatch(implement, /read-only apart from/);
+  assert.match(buildStagePrompt({ stage: stage({ name: 'qa', role: 'review' }), workDir: work, inputs: [], attempt: 1 }), /read-only apart from/);
 });
 
 test('the continuation goes FIRST, before the restated task', () => {
@@ -209,7 +209,7 @@ test('the continuation goes FIRST, before the restated task', () => {
     attempt: 2,
     continuation: { attempt: 1, appendedContext: 'Previous attempt stalled: no-progress.', transcriptRef: 'conv-1' },
   });
-  assert.ok(prompt.indexOf('CONTINUE, DO NOT RESTART') < prompt.indexOf('do the work'));
+  assert.ok(prompt.indexOf('This is attempt 2') < prompt.indexOf('do the work'));
   assert.match(prompt, /attempt 2/);
   assert.match(prompt, /Previous attempt stalled: no-progress/);
 });
