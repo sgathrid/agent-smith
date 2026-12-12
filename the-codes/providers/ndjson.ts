@@ -6,8 +6,27 @@ import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import os from 'node:os';
 import readline from 'node:readline';
-import type { JobResult, JobStatus, ProviderEvent, SpawnSpec, WorkerHandle } from './types.ts';
+import type { JobResult, JobStatus, ProviderEvent, SpawnSpec, TokenUsage, WorkerHandle } from './types.ts';
 import { recoveredErrorText, timedOutText } from './failure-text.ts';
+
+/** Sum per-step counters without inventing zeros for unreported fields. */
+export function addUsage(previous: TokenUsage | undefined, next: TokenUsage): TokenUsage {
+  if (previous === undefined) return { ...next };
+  const out: TokenUsage = { ...previous };
+  const add = (key: keyof TokenUsage): void => {
+    const a = previous[key];
+    const b = next[key];
+    if (a === undefined && b === undefined) return;
+    out[key] = (a ?? 0) + (b ?? 0);
+  };
+  add('inputTokens');
+  add('outputTokens');
+  add('thinkingTokens');
+  add('cacheReadTokens');
+  add('cacheWriteTokens');
+  add('totalTokens');
+  return out;
+}
 
 type ProbeCacheEntry = { ok: true; found: boolean } | { ok: false; error: unknown };
 const pathProbeCache = new Map<string, ProbeCacheEntry>();

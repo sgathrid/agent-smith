@@ -112,6 +112,7 @@ import type {
   TokenUsage,
   WorkerHandle,
 } from './types.ts';
+import { codexUsage } from './usage.ts';
 import type { ListModelsOptions, ModelCatalog, ModelInfo, SandboxInfo } from './types.ts';
 import { createAnswer, emptyResponseVerdict, type Answer } from './answer.ts';
 import { DEFAULT_DISCOVERY_TIMEOUT_MS, configDir, errMessage, parseTomlTopLevel, readTextSafe, runCapture } from './discovery.ts';
@@ -747,6 +748,7 @@ export const codexProvider: Provider = {
   defaultUnrestricted: false,
   harnessDefaults: () => codexHarnessDefaults(),
 
+  accountUsage: () => codexUsage(codexBinary()),
   available: () => binaryAvailable(codexBinary()),
 
   describeSandbox: sandboxPlan,

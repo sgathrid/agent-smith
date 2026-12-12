@@ -101,6 +101,27 @@ Get a second opinion:
 
 When you attach checks such as `npm test`, Agent Smith runs them after the worker exits and records whether they pass. A finished process and accepted work are tracked separately.
 
+Compare past work before deciding who to use:
+
+> Compare reviews in this repo over the last week. Which models finished fastest, and which passed checks? Codex is off limits today. Just show me the tradeoffs; don't launch anything.
+
+Claude can request `list_jobs(response_format: "performance", mode: "review", since: "7d")`. It groups this repo's latest 100 finished turns (including follow-ups; `limit` up to 500) by provider, recorded model, effort and mode. Filters apply before the limit. `truncated` tells you when older turns were left out.
+
+Speed is the median for successful executions, including tool time. Output tokens per wall second **isn't generation speed**. Check verdicts cover only successful executions with a verdict. Token totals count reporting turns, including failures, and providers count differently. Older agy follow-ups with conversation-wide totals are excluded from token counts and rates, not from timing or verdicts. Samples may cover different tasks. Past throttling and credit errors don't tell you today's allowance, cost or reset time. The report doesn't route work or enforce provider exclusions.
+
+Check current limits separately:
+
+> Which plans still have included usage? Check Codex and OpenCode. Don't start workers, use paid credits or redeem resets.
+
+`list_capabilities(include_usage: true)` queries the accounts of installed providers. Add `provider: "codex"` to limit that check to one provider. Readings are timestamped and cached for 30 seconds in this server only; use `refresh: true` after switching accounts. No background usage checks or model requests. Codex, OpenCode and agy handle authentication in their CLIs. Kimi uses direct authenticated requests as described below.
+
+- **Codex:** distinguishes API-key access from ChatGPT plans. Check `ordinaryUsageAllowed` separately from each limit window, credit balance and spending cap. A **reset credit** is not spendable balance. A missing permission is unknown even if a reset time has passed.
+- **OpenCode:** Go windows apply only to Go. Workspace USD budgets, when available, are spending caps, not included allowances. Other model routes can bill separately.
+- **agy:** checks `agy login --status` and `agy usage --json`. Consumer plans can report quota groups, reset times and credits. A Google Cloud project can incur charges without a consumer quota. No summary does not mean unlimited, free or exhausted.
+- **Kimi:** uses the default model's provider, or the sole configured provider. For Moonshot API routes, it uses the key from `kimi provider list --json` to read [USD](https://platform.moonshot.ai/docs/api/balance) or [CNY](https://platform.moonshot.cn/docs/api/balance) balances, including cash and vouchers. For managed Kimi Code it reads the unexpired access token from `credentials/kimi-code.json` under the Kimi home to check subscription windows, not the API wallet. These requests go only to the corresponding official endpoint, never follow redirects and never refresh tokens. Custom or ambiguous routes return unknown. A different model may bill differently.
+
+This is **advisory**, not a spending lock. It describes the CLI account at lookup time, not what a specific worker will cost. Agent Smith never redeems resets. Launching or continuing workers can still consume paid credits under the provider's settings. For a hard cap, use provider spending controls.
+
 ## Configuration
 
 ### Agent Smith
@@ -158,7 +179,7 @@ Always pass `--scope`. Without it, running inside a repository can update that r
 
 Agent Smith is a Claude Code plugin: a delegation skill, an MCP server that runs external provider CLIs, and an integrated terminal UI (native task list, live band, and `/forge`). Workers are external CLI processes, not Claude Code's built-in `Agent` sessions.
 
-When running parallel workers that edit code, give each worker its own git worktree so edits do not collide.
+For parallel edits, you or Claude can create Git worktrees and pass a different absolute `cwd` to each `spawn_job`. The parent repo keeps the worker history. `list_jobs(response_format: "detailed")` shows each worker's directory. Follow-ups and steers keep that directory; checks run there by default and `status(include_diff: true)` reads its current changes. Removing the directory leaves the history intact but prevents further messages. Agent Smith doesn't create, merge or delete worktrees.
 
 ## Develop Agent Smith
 

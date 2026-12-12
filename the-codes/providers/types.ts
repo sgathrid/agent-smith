@@ -1,3 +1,4 @@
+import type { AccountUsage } from './usage.ts';
 import type { MemberView, PlanStep, Team } from '../surfaces/mod/types/index.d.ts';
 export interface TokenUsage {
   inputTokens?: number;
@@ -163,6 +164,9 @@ export interface Provider {
    * file only. Sync, no CLI, no network: safe on the spawn hot path.
    */
   harnessDefaults?(): { model?: string; effort?: string };
+
+  /** Explicit account reads only; never run during discovery or dispatch. */
+  accountUsage?(): Promise<AccountUsage>;
 
   /** Discover models. Optional; never throws. Must be lazy (never called at startup). */
   listModels?(options?: ListModelsOptions): Promise<ModelCatalog>;

@@ -98,6 +98,10 @@ ACTIVE and DONE arrive as separate records for the same `step_index`, and only
 ACTIVE carries `tool_info.parameters` — the adapter remembers per-step state so
 the DONE record is not useless on its own.
 
+On `--conversation`, `result.usage` is cumulative (verified on agy 1.5.29).
+Resumed jobs count this invocation's terminal step counters once per step index.
+No step counters means unknown usage, not a zero or the conversation total.
+
 ### agy team observation — `agy-team.ts`
 
 An agy worker can start its own sub-agents (a `/swarm` team, or `invoke_subagent` helpers).
@@ -385,7 +389,7 @@ looked for.
 | `AGENT_SMITH_HOME` | Root for alias resolution (`aliases.ts`). Falls back to `~`. Not used by `stateRoot()`. |
 | `AGENT_SMITH_CLAUDE_HOME` / `CLAUDE_CONFIG_DIR` | Claude config dir. Falls back to `~/.claude`. |
 | `AGENT_SMITH_CODEX_HOME` / `CODEX_HOME` | Codex home. Falls back to `~/.codex`. |
-| `AGENT_SMITH_KIMI_HOME` / `KIMI_CODE_HOME` | Kimi config dir: `config.toml` default model. Falls back to `~/.kimi-code`. |
+| `AGENT_SMITH_KIMI_HOME` / `KIMI_CODE_HOME` | Kimi config dir: `config.toml` default model; managed `credentials/kimi-code.json` only for explicit account reads. Falls back to `~/.kimi-code`. |
 | `AGENT_SMITH_CLAUDE_SETTING_SOURCES` | `--setting-sources` value; empty string omits the flag. |
 | `AGENT_SMITH_CLAUDE_BARE=1` | Use `--bare`. |
 

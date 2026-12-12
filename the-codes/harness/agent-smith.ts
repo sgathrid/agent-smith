@@ -155,8 +155,10 @@ export class AgentSmithReader implements JobStateReader {
       role: manifest?.role ?? manifest?.mode ?? null,
       latestSummary: progress?.latestSummary ?? manifest?.latestSummary ?? null,
       summarySource: progress?.summarySource ?? manifest?.summarySource ?? null,
+      cwd: manifest?.cwd ?? null,
       [SMITH_PAYLOAD.mode]: manifest?.mode ?? null,
       [SMITH_PAYLOAD.model]: manifest?.model ?? null,
+      ...(manifest?.modelResolved === undefined ? {} : { modelResolved: manifest.modelResolved }),
       [SMITH_PAYLOAD.effort]: manifest?.effort ?? null,
       [SMITH_PAYLOAD.status]: orphan?.status ?? manifest?.status ?? null,
       [SMITH_PAYLOAD.task]: manifest?.task ?? null,
@@ -171,7 +173,9 @@ export class AgentSmithReader implements JobStateReader {
       [SMITH_PAYLOAD.error]: orphan?.reason ?? manifest?.error ?? null,
       reason: orphan?.reason ?? manifest?.reason ?? null,
       [SMITH_PAYLOAD.deniedActions]: normalizeDenials(manifest?.deniedActions),
-      [SMITH_PAYLOAD.usage]: manifest?.usage ?? null,
+      // Old agy follow-ups included previous turns. Keep the job, not its ambiguous counters.
+      [SMITH_PAYLOAD.usage]: manifest?.provider === 'agy' && turn > 1 && manifest.usageScope !== 'turn'
+        ? null : manifest?.usage ?? null,
       ...(Array.isArray(manifest?.changedFiles) && manifest.changedFilesTruncated !== true
         ? { changed_files: manifest.changedFiles } : {}),
       [SMITH_PAYLOAD.toolCalls]: progress?.toolCalls ?? manifest?.toolCalls ?? null,

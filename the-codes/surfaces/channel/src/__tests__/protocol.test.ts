@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { initGitRepo } from '../../../../forge/testing/git-repo.ts';
 import test from 'node:test';
 import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
@@ -67,6 +69,11 @@ setTimeout(()=>{console.log(JSON.stringify({type:'item.completed',item:{id:'answ
     const followup = await until(async () => data(await client.callTool({ name: 'status', arguments: { id: 'Ada', response_format: 'detailed' } })), r => r.jobId !== ack.jobId && r.status !== 'running');
     assert.equal(followup.workerId, detail.workerId); assert.equal(followup.name, 'Ada'); assert.equal(followup.turn, 2); assert.match(followup.report, /follow-up/);
     assert.equal(data(await client.callTool({ name: 'status', arguments: { id: ack.jobId } })).jobId, ack.jobId);
+    const history = data(await client.callTool({ name: 'list_jobs', arguments: { response_format: 'performance', mode: 'review' } }));
+    assert.equal(history.sampledTurns, 2, 'count both turns, not only the latest worker head');
+    assert.equal(history.performance[0].model, 'fixture-model');
+    assert.deepEqual(history.performance[0].outputTokens, { total: 6, samples: 2 });
+    assert.doesNotMatch(JSON.stringify(history), /Ada|Worker findings|PRIVATE THINKING/);
     const argv = JSON.parse(readFileSync(path.join(repo, '.agent-smith', 'jobs', followup.jobId, 'argv.json'), 'utf8')).argv;
     assert.deepEqual(argv.slice(0, 3), ['exec', 'resume', 'fixture-thread']);
     for (const exitCode of [0, 7]) {
@@ -228,4 +235,129 @@ console.log(JSON.stringify(event));process.exitCode=1;
       assert.match(notice.content!, /out of credits/);
     }
   } finally { await client.close(); rmSync(repo, { recursive: true, force: true }); }
+});
+
+test('MCP keeps concurrent linked worktrees separate across steering, follow-up, checks and removal', async () => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'smith-linked-'));
+  const repo = mkdtempSync(path.join(root, 'parent-'));
+  const tree = (name: string) => path.join(root, name);
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: repo, stdio: 'pipe' });
+  initGitRepo(repo, { 'answer.txt': 'base\n' });
+  const names = ['Ada', 'Lin'];
+  for (const name of names) git('worktree', 'add', '--detach', tree(name), 'HEAD');
+  writeFileSync(path.join(repo, 'answer.txt'), 'parent edits\n');
+  const fake = path.join(root, 'codex.cjs');
+  writeFileSync(fake, `#!${process.execPath}
+const fs = require('node:fs'), path = require('node:path');
+if (!process.argv.includes('exec')) process.exit(0);
+const name = path.basename(process.cwd()), resumed = process.argv.includes('resume');
+if (resumed && !process.argv.includes('thread-' + name)) process.exit(2);
+fs.appendFileSync('answer.txt', name + (resumed ? ' second' : ' first') + '\\n');
+console.log(JSON.stringify({ type: 'thread.started', thread_id: 'thread-' + name }));
+const finish = () => {
+  console.log(JSON.stringify({ type: 'item.completed', item: { id: 'a', type: 'agent_message', text: 'Done in ' + name } }));
+  console.log(JSON.stringify({ type: 'turn.completed' }));
+};
+if (resumed) finish();
+else {
+  const timer = setInterval(() => { if (fs.existsSync(path.join(__dirname, 'release-' + name))) { clearInterval(timer); finish(); } }, 30);
+  setTimeout(() => process.exit(3), ${scaled(60_000)}).unref();
+}
+`, { mode: 0o755 });
+  const client = new Client({ name: 'linked', version: '1' });
+  const transport = new StdioClientTransport({ command: process.execPath, args: ['--experimental-strip-types', server, repo],
+    env: { PATH: process.env.PATH!, AGENT_SMITH_CODEX_BIN: fake, AGENT_SMITH_NO_CATALOG_WARMUP: '1' } });
+  const call = async (name: string, args: Record<string, unknown>) => {
+    const result = await client.callTool({ name, arguments: args });
+    assert.ok(!result.isError, JSON.stringify(result.content));
+    return data(result);
+  };
+  const settled = (id: string) => call('status', { id, wait_ms: 30_000, include_diff: true, response_format: 'detailed' });
+  try {
+    await client.connect(transport);
+    await Promise.all(names.map(name => call('spawn_job', {
+      name, mode: 'implement', prompt: 'Edit answer.txt', provider: 'codex', cwd: tree(name),
+      checks: [{ name: 'local edit', command: `grep -q '^${name} ' answer.txt` }],
+    })));
+    await Promise.all(names.map(id => until(() => call('status', { id, response_format: 'detailed' }), r => r.resumable)));
+    const running = await call('list_jobs', { status: 'running', response_format: 'detailed' });
+    assert.ok(Array.isArray(running)); assert.equal(running.length, 2);
+    for (const worker of running) assert.equal(worker.cwd, tree(worker.name));
+    assert.equal((await call('steer', { worker: 'Ada', prompt: 'Revise now' })).action, 'interrupting');
+    writeFileSync(tree('release-Lin'), '');
+    assert.equal((await settled('Lin')).acceptance.state, 'accepted');
+    await call('follow_up', { worker: 'Lin', prompt: 'Revise again' });
+    for (const name of names) {
+      const result = await settled(name);
+      assert.equal(result.turn, 2);
+      assert.equal(result.cwd, tree(name));
+      assert.equal(result.acceptance.state, 'accepted');
+      assert.deepEqual(result.changedFiles, ['answer.txt']);
+      assert.match(result.diff, new RegExp(`\\+${name} first\\n\\+${name} second`));
+      assert.doesNotMatch(result.diff, /parent edits/);
+      assert.equal(readFileSync(path.join(tree(name), 'answer.txt'), 'utf8'), `base\n${name} first\n${name} second\n`);
+    }
+    assert.equal(readFileSync(path.join(repo, 'answer.txt'), 'utf8'), 'parent edits\n');
+    git('worktree', 'remove', '--force', tree('Lin'));
+    const gone = await settled('Lin');
+    assert.equal(gone.diff, null); assert.match(gone.diffNote, /no longer exists/);
+    for (const name of ['follow_up', 'steer']) {
+      const retry = await client.callTool({ name, arguments: { worker: 'Lin', prompt: 'One more' } });
+      assert.equal(retry.isError, true, JSON.stringify(retry.content));
+      assert.match((retry.content as { text: string }[])[0]!.text, /cwd ".*Lin" is not a directory/);
+    }
+    assert.equal((await settled('Lin')).turn, 2);
+    assert.equal(existsSync(tree('Lin')), false);
+  } finally {
+    for (const name of names) writeFileSync(tree('release-' + name), '');
+    await client.close(); rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('agy follow-ups report per-turn tokens, not the conversation total, in status and performance', async t => {
+  const repo = mkdtempSync(path.join(os.tmpdir(), 'smith-agy-usage-'));
+  t.after(() => rmSync(repo, { recursive: true, force: true }));
+  const fake = path.join(repo, 'agy.cjs');
+  writeFileSync(fake, `#!${process.execPath}
+if (process.argv[2] === 'models') process.exit(0);
+const resume = process.argv.includes('--conversation');
+const missing = process.argv.some(a => a.includes('no steps'));
+const emit = x => console.log(JSON.stringify(x));
+emit({event:'init',conversation_id:'billing-test',init:{model:'sample'}});
+if (resume && !missing) for (const [step_index, output_tokens] of [[5, 3], [5, 3], [6, 4]]) {
+  emit({event:'step_update',step_update:{step_index,state:'DONE',step_type:'agent_response',usage:{output_tokens}}});
+}
+emit({event:'result',result:{status:'SUCCESS',response:'done',usage:{input_tokens:68330,output_tokens:resume ? 2149 : 2142}}});
+`, { mode: 0o755 });
+  const client = new Client({ name: 'agy-usage', version: '1' });
+  const env: Record<string, string> = { AGENT_SMITH_NO_CATALOG_WARMUP: '1', AGENT_SMITH_AGY_BIN: fake };
+  for (const p of ['CODEX', 'OPENCODE', 'KIMI', 'CLAUDE']) env[`AGENT_SMITH_${p}_BIN`] = path.join(repo, 'disabled');
+  try {
+    await client.connect(new StdioClientTransport({ command: process.execPath, args: [server, repo], env, stderr: 'pipe' }));
+    const call = async (name: string, args: Record<string, unknown>) => {
+      const r = await client.callTool({ name, arguments: args });
+      assert.ok(!r.isError, JSON.stringify(r.content));
+      return data(r);
+    };
+    const status = (id: string) => call('status', { id, response_format: 'detailed', wait_ms: 20_000 });
+    const first = await call('spawn_job', { provider: 'agy', name: 'Ada', mode: 'review', prompt: 'review' });
+    assert.equal((await status(first.jobId)).usage.outputTokens, 2142);
+    const next = await call('follow_up', { worker: 'Ada', prompt: 'short reply' });
+    assert.deepEqual((await status(next.jobId)).usage, { outputTokens: 7 });
+    const last = await call('follow_up', { worker: 'Ada', prompt: 'no steps' });
+    assert.equal((await status(last.jobId)).usage, null);
+    const { performance } = await call('list_jobs', { response_format: 'performance' });
+    assert.equal(performance[0].turns, 3);
+    assert.deepEqual(performance[0].outputTokens, { total: 2149, samples: 2 });
+    assert.equal(performance[0].rateSamples, 2);
+
+    // Old manifests saved the conversation total on each resume.
+    const file = path.join(repo, '.agent-smith', 'jobs', next.jobId, 'job.json');
+    const old = JSON.parse(readFileSync(file, 'utf8'));
+    delete old.usageScope;
+    writeFileSync(file, JSON.stringify({ ...old, usage: { outputTokens: 2149 } }));
+    const history = await call('list_jobs', { response_format: 'performance' });
+    assert.equal(history.performance[0].turns, 3);
+    assert.deepEqual(history.performance[0].outputTokens, { total: 2142, samples: 1 });
+  } finally { await client.close(); }
 });

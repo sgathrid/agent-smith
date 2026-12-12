@@ -25,12 +25,13 @@ import { EFFORTS, validateEnv, type Stage } from '../../../pipeline/types.ts';
 import { MODES, MODE_PRESETS, stageMode, isMode as isModeName } from '../../../forge/modes.ts';
 import { requireProvider, validateModelAndEffort } from '../../../forge/spawn-request.ts';
 import { assertClaudeAllowed, visibleAliases } from '../../../providers/claude-gate.ts';
-import { getCatalogs, probeProviders } from '../../../providers/catalog.ts';
+import { getAccountUsage, getCatalogs, probeProviders } from '../../../providers/catalog.ts';
 import { effectiveDefaultUnrestricted, findProvider, providerNames } from '../../../providers/registry.ts';
 import type { ModelCatalog } from '../../../providers/types.ts';
 import { loadModelConfig, resolveRequest, describeAliases } from '../../../providers/aliases.ts';
 import { CONCISE_LIST_LIMIT, EARLIER_TURNS_CAP, conciseCapabilities, conciseRow, conciseStatus, concisePipeline, earlierTurn, jobDiff, jobLiveness, livenessView, parseSince, taskStatus, withTeamCounts, withWorkerBaseline, withWorkerFiles, type ResponseFormat } from './views.ts';
-import { PROVIDERS, TOOL_DEFS, MAX_WAIT_MS } from './tool-defs.ts';
+import { performanceView } from './performance.ts';
+import { PROVIDERS, TOOL_DEFS, MAX_WAIT_MS, LIST_FORMATS } from './tool-defs.ts';
 import { allowed, boolean, contextText, filesList, format, keys, number, parseChecks, parseStages, record, text, workingDirectory } from './args.ts';
 import { catalogFailureText, defaultMixedPipeline, defaultProvider, discoverCatalogs, type CatalogSource } from './stage-defaults.ts';
 
@@ -120,7 +121,13 @@ function assertTargetAllowed(provider: string, resolved: ReturnType<typeof resol
 
 const listCapabilitiesTool: Handler = async (ctx, args) => {
   const fmt = format(args);
-  return structured(await listCapabilities(ctx, boolean(args, 'refresh') ?? false, fmt, allowed(args, 'provider', PROVIDERS)), { compact: fmt === 'concise' });
+  const refresh = boolean(args, 'refresh') ?? false;
+  const usage = boolean(args, 'include_usage');
+  const result = await listCapabilities(ctx, refresh, fmt, allowed(args, 'provider', PROVIDERS));
+  if (usage) await Promise.all(result.providers.map(async p => {
+    if (p.available) Object.assign(p, { usage: await getAccountUsage(p.name, refresh) });
+  }));
+  return structured(result, { compact: fmt === 'concise' });
 };
 
 export function slimAck(ack: SpawnAck) {
@@ -369,18 +376,25 @@ const steer: Handler = async (ctx, args) => {
 };
 
 const listJobs: Handler = async (ctx, args) => {
-  const fmt = format(args); const since = text(args, 'since');
-  const limit = number(args, 'limit', 500) ?? (fmt === 'concise' ? CONCISE_LIST_LIMIT : undefined);
+  const fmt = allowed(args, 'response_format', LIST_FORMATS) ?? 'concise';
+  const since = text(args, 'since');
+  const limit = number(args, 'limit', 500);
   const listArgs = {
+    mode: allowed(args, 'mode', MODES),
     status: allowed(args, 'status', ['running', 'succeeded', 'failed', 'canceled']) as ForgeStatus | undefined,
-    limit: fmt === 'concise' && limit !== undefined ? limit + 1 : limit,
     sinceMs: since === undefined ? undefined : parseSince(since),
     ids: boolean(args, 'session') ? ctx.service.spawnedIds : undefined,
-    groupByWorker: true,
   };
-  const workers = await ctx.service.list(listArgs);
+  if (fmt === 'performance') {
+    if (listArgs.status === 'running') return failure('Performance requires finished turns. Omit status or choose a terminal status.');
+    const count = limit ?? 100;
+    const turns = await ctx.service.list({ ...listArgs, groupByWorker: false, finishedOnly: true, limit: count + 1 });
+    return structured(performanceView(turns, count), { compact: true });
+  }
+  const count = limit ?? CONCISE_LIST_LIMIT;
+  const workers = await ctx.service.list({ ...listArgs, groupByWorker: true, limit: fmt === 'concise' ? count + 1 : limit });
   if (fmt !== 'concise') return structured(workers.map(j => { const live = jobLiveness(j); return { ...withTeamCounts(j), taskStatus: taskStatus(j.status), ...(live === null ? {} : { liveness: livenessView(live) }) }; }));
-  const rows = workers.slice(0, limit).map(j => conciseRow(j));
+  const rows = workers.slice(0, count).map(j => conciseRow(j));
   return structured(workers.length > rows.length
     ? { items: rows, more: `More than ${rows.length} jobs match; ${rows.length} shown.` }
     : rows, { compact: true });

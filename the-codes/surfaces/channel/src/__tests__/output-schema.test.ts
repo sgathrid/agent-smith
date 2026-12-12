@@ -189,3 +189,34 @@ test('liveness and finish evidence validate in list_jobs and status without stal
     assert.deepEqual([f.toolErrors, f.failedEarly, f.changedFilesUnknown, f.cwdMissingAtFinish], [2, true, true, true]);
   }
 });
+
+test('performance distinguishes execution, checks, limits and partial token coverage', async () => {
+  const turn = { ...summary, model: null, modelResolved: 'configured', effort: 'high' };
+  const rows = [
+    { ...turn, usage: { inputTokens: 10, outputTokens: 600 }, acceptance: { state: 'accepted' } },
+    { ...turn, usage: { inputTokens: 0 }, startedAt: '2026-10-11T09:04:00Z', acceptance: { state: 'rejected' } },
+    { ...turn, startedAt: null, usage: { outputTokens: -1 } },
+    { ...turn, status: 'failed', reason: 'rate limited', usage: { inputTokens: 2 }, acceptance: { state: 'rejected' } },
+    { ...turn, status: 'failed', reason: 'out of credits' },
+    { ...turn, status: 'canceled' },
+    { ...turn, effort: 'low', finishedAt: turn.startedAt, usage: { outputTokens: 5 } },
+    { ...turn, modelResolved: null, mode: 'implement' },
+    { ...turn, provider: 'agy' },
+  ];
+  const local = { service: { list: async () => rows } as never };
+  const result = await callTool(local, 'list_jobs', { response_format: 'performance', limit: 8 });
+  const report = assertValid('list_jobs', result, 'performance');
+  assert.equal(report.sampledTurns, 8); assert.equal(report.truncated, true);
+  const groups = report.performance as Record<string, unknown>[];
+  assert.equal(groups.length, 3);
+  assert.deepEqual(groups[0], {
+    provider: 'codex', mode: 'review', model: 'configured', effort: 'high', latest: turn.finishedAt,
+    turns: 6, succeeded: 3, failed: 2, canceled: 1, rateLimited: 1, outOfCredits: 1,
+    accepted: 1, rejected: 1, medianWallMs: 180_000, timed: 2,
+    medianOutputTokensPerWallSecond: 2, rateSamples: 1,
+    inputTokens: { total: 12, samples: 3 }, outputTokens: { total: 600, samples: 1 },
+  });
+  assert.equal(groups[1]!.medianOutputTokensPerWallSecond, undefined);
+  assert.equal(groups[2]!.model, null); assert.equal(groups[2]!.inputTokens, undefined);
+  assert.equal((await callTool(local, 'list_jobs', { response_format: 'performance', status: 'running' })).isError, true);
+});

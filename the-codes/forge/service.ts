@@ -57,7 +57,7 @@ import { compareTurnPriority, isTerminalStatus, isWorkerIdle, pickHead, type Tur
 import { WorkerIndexStore } from './worker-index.ts';
 import { LOCK_WAIT_MS, withWorkerLock } from './worker-lock.ts';
 import {
-  checkAgainstCatalog, validateModelAndEffort, resolveTimeoutMs, ENV_KEYS_FILE, modeError, requireProvider, turnStartInput,
+  checkAgainstCatalog, validateModelAndEffort, resolveTimeoutMs, ENV_KEYS_FILE, modeError, requireProvider, requireWorkingDirectory, turnStartInput,
   type FollowUpRequest, type MessageAck, type SpawnAck, type SpawnRequest, type SteerRequest, type TrackedSpawn, type TurnSpec,
 } from './spawn-request.ts';
 import { assertClaudeAllowed, visibleCatalog } from '../providers/claude-gate.ts';
@@ -1331,6 +1331,9 @@ export class ForgeService {
       const headId = this.workerHeadId(workerId) ?? firstHeadId;
       const head = this.readManifestSync(headId);
       if (head === null) throw this.notFound(ref);
+      // A caller-owned worktree may have been removed since the last turn.
+      // Check the locked head before accepting a message or interrupting a worker.
+      if (head.cwd) requireWorkingDirectory(head.cwd);
       if (this.ownerLive(headId, head)) return this.enqueue(sender, headId, head, entry, env, warnings, checkCatalog, catalog);
       return this.coldStart(sender, head, entry, env, warnings, checkCatalog, catalog);
     }, { waitMs: LAUNCH_ACK_MS + LOCK_WAIT_MS });
@@ -1811,6 +1814,8 @@ export class ForgeService {
 
     const touched = (j: JobSummary): number => Date.parse(j.finishedAt ?? j.updatedAt ?? j.startedAt ?? '');
     const filtered = rows.filter((j) =>
+      (!filter.finishedOnly || j.status === 'succeeded' || j.status === 'failed' || j.status === 'canceled') &&
+      (filter.mode === undefined || j.mode === filter.mode) &&
       (filter.status === undefined || j.status === filter.status) &&
       (filter.sinceMs === undefined || touched(j) >= filter.sinceMs));
     filtered.sort((a, b) => {
@@ -1859,15 +1864,11 @@ export class ForgeService {
       unrestricted: raw['unrestricted'] === true,
       pipeline: typeof raw['pipeline'] === 'string' ? raw['pipeline'] : null,
       stage: typeof raw['stage'] === 'string' ? raw['stage'] : null,
-      usage: typeof raw['usage'] === 'object' && raw['usage'] !== null ? (raw['usage'] as Record<string, number>) : null,
       conversation: typeof raw['conversation'] === 'string' ? raw['conversation'] : null,
-      effort: typeof raw['effort'] === 'string' ? raw['effort'] : null,
-      cwd: manifest?.cwd ?? null,
       ...(manifest === null
         ? {}
         : {
             ...(manifest.modelRequested === undefined ? {} : { modelRequested: manifest.modelRequested }),
-            ...(manifest.modelResolved === undefined ? {} : { modelResolved: manifest.modelResolved }),
             ...(manifest.modelSource === undefined ? {} : { modelSource: manifest.modelSource }),
             ...(manifest.preambleApplied === undefined ? {} : { preambleApplied: manifest.preambleApplied }),
             ...(manifest.sandbox === undefined ? {} : { sandbox: manifest.sandbox }),

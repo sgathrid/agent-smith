@@ -1,4 +1,4 @@
-import {y as readManifest,g as jobFile,F as FILES,z as ownerAlive,r as readPipeline,l as cancelPipeline,A as AgentSmithReader,B as normalize,C as errMessage,P as PROVIDERS,q as findProvider,E as probeAvailability,G as writeJsonAtomic,H as writeAtomic,e as jobDir,I as SCHEMA_VERSION,J as validOwnerPid,x as isTerminalForgeStatus,K as reportFor,L as cwdFacts,N as normalizeDenials,O as deriveOrphan,Q as deriveStatus,R as failureFields,T as REASONS,k as readAcceptance,U as writeAcceptance,V as createMarker,W as withoutAnswer,X as WORKERS_DIR,Y as jobsDir,Z as parseWorkerIndex,p as providerNames,_ as getProvider,M as MODES,a as MODE_PRESETS,D as DEFAULT_TIMEOUT_MS$1,$ as normalizeContinuationKind,i as isTerminalStatus,j as jobSummary,a0 as reasonFromText,a1 as fileSig,a2 as JobWriter,w as isMode,a3 as effectiveUnrestricted,a4 as newJobId,a5 as newWorkerId,a6 as markAcceptancePending,a7 as humanDuration,a8 as pipeEvents,a9 as checksAbortRequested,aa as verdictBlock,ab as runAcceptance,ac as senderOf,ad as taskTitle,ae as markAcceptanceSuperseded,af as pickHead,o as isWorkerIdle,ag as compareTurnPriority,ah as computeStaleReads,ai as SMITH_PAYLOAD,aj as isForgeStatus}from'./chunk-normalize.js';import {existsSync,readFileSync,mkdirSync,appendFileSync,openSync,writeSync,closeSync,unlinkSync,statSync,renameSync,linkSync,readdirSync,realpathSync,lstatSync,copyFileSync}from'node:fs';import {fork}from'node:child_process';import {fileURLToPath}from'node:url';import {setTimeout as setTimeout$1}from'node:timers/promises';import path from'node:path';import {createHash}from'node:crypto';const LAUNCH_ACK_MS = 15_000;
+import {y as readManifest,g as jobFile,F as FILES,z as ownerAlive,r as readPipeline,l as cancelPipeline,A as AgentSmithReader,B as normalize,C as errMessage,P as PROVIDERS,q as findProvider,E as probeAvailability,G as writeJsonAtomic,H as writeAtomic,e as jobDir,I as SCHEMA_VERSION,J as validOwnerPid,x as isTerminalForgeStatus,K as reportFor,L as cwdFacts,N as normalizeDenials,O as deriveOrphan,Q as deriveStatus,T as failureFields,R as REASONS,k as readAcceptance,U as writeAcceptance,V as createMarker,W as withoutAnswer,X as WORKERS_DIR,Y as jobsDir,Z as parseWorkerIndex,p as providerNames,_ as getProvider,M as MODES,a as MODE_PRESETS,D as DEFAULT_TIMEOUT_MS$1,$ as normalizeContinuationKind,i as isTerminalStatus,j as jobSummary,a0 as reasonFromText,a1 as fileSig,a2 as JobWriter,w as isMode,a3 as effectiveUnrestricted,a4 as newJobId,a5 as newWorkerId,a6 as markAcceptancePending,a7 as humanDuration,a8 as pipeEvents,a9 as checksAbortRequested,aa as verdictBlock,ab as runAcceptance,ac as senderOf,ad as taskTitle,ae as markAcceptanceSuperseded,af as pickHead,o as isWorkerIdle,ag as compareTurnPriority,ah as computeStaleReads,ai as SMITH_PAYLOAD,aj as isForgeStatus}from'./chunk-normalize.js';import {existsSync,readFileSync,mkdirSync,appendFileSync,openSync,writeSync,closeSync,unlinkSync,statSync,renameSync,linkSync,readdirSync,realpathSync,lstatSync,copyFileSync}from'node:fs';import {fork}from'node:child_process';import {fileURLToPath}from'node:url';import {setTimeout as setTimeout$1}from'node:timers/promises';import path from'node:path';import {createHash}from'node:crypto';const LAUNCH_ACK_MS = 15_000;
 async function launch(url, payload, onPrepared) {
     const child = fork(fileURLToPath(url), [], {
         detached: true, stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
@@ -293,6 +293,23 @@ async function getCatalogs(options = {}) {
     catch (e) {
         return [failed('*', errMessage(e))];
     }
+}
+const readings = new Map();
+async function getAccountUsage(name, refresh) {
+    const provider = lookup(name);
+    if (!provider?.accountUsage)
+        return { billing: 'unknown', warning: 'No account reader for this provider.' };
+    const hit = readings.get(name);
+    if (hit && (hit.expires === Infinity || (!refresh && hit.expires > clock())))
+        return hit.value;
+    const value = provider.accountUsage()
+        .then(data => ({ ...data, observedAt: new Date(clock()).toISOString() }))
+        .catch(() => ({ billing: 'unknown', warning: 'No account usage available from the CLI.' }));
+    const entry = { expires: Infinity, value };
+    readings.set(name, entry);
+    await value;
+    entry.expires = clock() + 30_000;
+    return value;
 }const DIRTY_FILES_CAP = 20;
 function workspaceLine(mode, cwd) {
     if (mode === 'review' || mode === 'moderate')
@@ -1079,6 +1096,16 @@ class WorkerIndexStore {
     }
 }const MIN_TIMEOUT_MS = 1_000;
 const MAX_TIMEOUT_MS = 6 * 60 * 60_000;
+function requireWorkingDirectory(cwd) {
+    if (!path.isAbsolute(cwd))
+        throw new Error(`cwd must be an absolute path (got "${cwd}").`);
+    try {
+        if (statSync(cwd).isDirectory())
+            return cwd;
+    }
+    catch { }
+    throw new Error(`cwd "${cwd}" is not a directory.`);
+}
 function resolveTimeoutMs(ms) {
     if (ms === undefined)
         return DEFAULT_TIMEOUT_MS$1;
@@ -1294,7 +1321,11 @@ function toSummary(observed) {
         unrestricted: raw['unrestricted'] === true,
         resumable: typeof raw['conversation'] === 'string' && raw['conversation'] !== '',
         mode: observed.mode,
+        cwd: typeof raw['cwd'] === 'string' ? raw['cwd'] : null,
         model: observed.model,
+        ...(typeof raw['modelResolved'] === 'string' || raw['modelResolved'] === null ? { modelResolved: raw['modelResolved'] } : {}),
+        effort: typeof raw['effort'] === 'string' ? raw['effort'] : null,
+        usage: typeof raw['usage'] === 'object' && raw['usage'] !== null ? raw['usage'] : null,
         task,
         toolCalls,
         currentActivity,
@@ -2750,6 +2781,10 @@ class ForgeService {
             const head = this.readManifestSync(headId);
             if (head === null)
                 throw this.notFound(ref);
+            // A caller-owned worktree may have been removed since the last turn.
+            // Check the locked head before accepting a message or interrupting a worker.
+            if (head.cwd)
+                requireWorkingDirectory(head.cwd);
             if (this.ownerLive(headId, head))
                 return this.enqueue(sender, headId, head, entry, env, warnings, checkCatalog, catalog);
             return this.coldStart(sender, head, entry, env, warnings, checkCatalog, catalog);
@@ -3207,7 +3242,9 @@ class ForgeService {
             rows = pool;
         }
         const touched = (j) => Date.parse(j.finishedAt ?? j.updatedAt ?? j.startedAt ?? '');
-        const filtered = rows.filter((j) => (filter.status === undefined || j.status === filter.status) &&
+        const filtered = rows.filter((j) => (!filter.finishedOnly || j.status === 'succeeded' || j.status === 'failed' || j.status === 'canceled') &&
+            (filter.mode === undefined || j.mode === filter.mode) &&
+            (filter.status === undefined || j.status === filter.status) &&
             (filter.sinceMs === undefined || touched(j) >= filter.sinceMs));
         filtered.sort((a, b) => {
             const rank = (s) => (s === 'running' ? 0 : 1);
@@ -3251,15 +3288,11 @@ class ForgeService {
             unrestricted: raw['unrestricted'] === true,
             pipeline: typeof raw['pipeline'] === 'string' ? raw['pipeline'] : null,
             stage: typeof raw['stage'] === 'string' ? raw['stage'] : null,
-            usage: typeof raw['usage'] === 'object' && raw['usage'] !== null ? raw['usage'] : null,
             conversation: typeof raw['conversation'] === 'string' ? raw['conversation'] : null,
-            effort: typeof raw['effort'] === 'string' ? raw['effort'] : null,
-            cwd: manifest?.cwd ?? null,
             ...(manifest === null
                 ? {}
                 : {
                     ...(manifest.modelRequested === undefined ? {} : { modelRequested: manifest.modelRequested }),
-                    ...(manifest.modelResolved === undefined ? {} : { modelResolved: manifest.modelResolved }),
                     ...(manifest.modelSource === undefined ? {} : { modelSource: manifest.modelSource }),
                     ...(manifest.preambleApplied === undefined ? {} : { preambleApplied: manifest.preambleApplied }),
                     ...(manifest.sandbox === undefined ? {} : { sandbox: manifest.sandbox }),
@@ -3324,4 +3357,4 @@ function describe(err) {
     if (err instanceof Error)
         return err.message;
     return String(err);
-}export{EFFORTS as E,ForgeService as F,MAX_WATCHED_FILES as M,allowedProviders as a,visibleCatalog as b,continuationModelAndEffort as c,assertClaudeAllowed as d,validateModelAndEffort as e,failedReason as f,getCatalogs as g,visibleAliases as h,launchPipeline as l,probeProviders as p,requireProvider as r,validateEnv as v};
+}export{EFFORTS as E,ForgeService as F,MAX_WATCHED_FILES as M,allowedProviders as a,visibleCatalog as b,continuationModelAndEffort as c,assertClaudeAllowed as d,getAccountUsage as e,failedReason as f,getCatalogs as g,requireProvider as h,validateModelAndEffort as i,visibleAliases as j,launchPipeline as l,probeProviders as p,requireWorkingDirectory as r,validateEnv as v};

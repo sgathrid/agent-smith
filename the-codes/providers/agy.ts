@@ -1,4 +1,6 @@
+import { agyUsage } from './usage.ts';
 import {
+  addUsage,
   binaryAvailable,
   earlyVerdict,
   jobResult,
@@ -286,6 +288,7 @@ export function recoveredNotice(final: JobResult, resultEvent: AgyResultEvent | 
 
 export function createAgyTranslator(maxChars: number) {
   const steps = new Map<number, StepMemory>();
+  const stepUsage = new Map<number, TokenUsage>();
   const answer = createAnswer('agy');
   const denials: DeniedAction[] = [];
   let sawErrorStep = false;
@@ -329,7 +332,10 @@ export function createAgyTranslator(maxChars: number) {
       if (state === 'DONE' && stepType !== 'error_message') progressedAfterError = true;
 
       const usage = toTokenUsage(su.usage);
-      if (usage !== undefined) out.push({ kind: 'usage', at, usage });
+      if (usage !== undefined) {
+        if (su.step_index !== undefined && state !== 'ACTIVE') stepUsage.set(stepIndex, usage);
+        out.push({ kind: 'usage', at, usage });
+      }
 
       // --- agent prose / thinking --------------------------------------------
       if (stepType === 'agent_response') {
@@ -443,6 +449,7 @@ export function createAgyTranslator(maxChars: number) {
     onEvent,
     answer,
     denials,
+    stepUsage,
     stepsWereTools: (): boolean => [...steps.values()].some((m) => m.tool !== undefined),
     errorIsStale,
   };
@@ -455,6 +462,7 @@ export function createAgyTranslator(maxChars: number) {
 export function buildResult(args: {
   jobId: string;
   resultEvent: AgyResultEvent | undefined;
+  resumedSteps?: ReadonlyMap<number, TokenUsage>;
   exit: ExitInfo;
   startedAtMs: number;
   stateDir: string;
@@ -471,7 +479,10 @@ export function buildResult(args: {
   args.answer.providerFinal(resultEvent?.response, 'run-prose');
   const response = args.answer.value();
   const reportedStatus = resultEvent?.status;
-  const usage = toTokenUsage(resultEvent?.usage);
+  // On --conversation, result.usage includes every previous turn. Only
+  // the current invocation's step counters belong to this job. No steps = unknown.
+  let usage = args.resumedSteps ? undefined : toTokenUsage(resultEvent?.usage);
+  if (args.resumedSteps) for (const step of args.resumedSteps.values()) usage = addUsage(usage, step);
 
   // Normalize agy's denied_actions into our shape. Present-but-empty is the
   // same as absent, so we only set the field when it actually means something.
@@ -685,6 +696,7 @@ export function spawnAgy(spec: SpawnSpec, deps: AgyTeamDeps = { createReader: cr
       buildResult({
         ...ctx,
         resultEvent,
+        resumedSteps: spec.conversation ? translator.stepUsage : undefined,
         denials: translator.denials,
         sawAnyToolCall: translator.stepsWereTools(),
         errorIsStale: translator.errorIsStale(),
@@ -701,6 +713,7 @@ export const agyProvider: Provider = {
   name: 'agy',
   defaultUnrestricted: true,
 
+  accountUsage: () => agyUsage(agyBinary()),
   available: () => binaryAvailable(agyBinary()),
 
   describeSandbox: sandboxPlan,

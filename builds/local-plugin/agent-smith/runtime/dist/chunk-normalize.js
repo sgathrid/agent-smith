@@ -1,4 +1,4 @@
-import {randomBytes,randomUUID,createHash}from'node:crypto';import {readFileSync,existsSync,mkdirSync,writeFileSync,createWriteStream,statSync,readdirSync,openSync,readSync,closeSync,fsyncSync,renameSync,unlinkSync,realpathSync,copyFileSync,constants as constants$1}from'node:fs';import path from'node:path';import {spawn,execFile}from'node:child_process';import {access,constants,stat,open,readdir}from'node:fs/promises';import os from'node:os';import readline from'node:readline';const NETWORK_RE = /network issue|ECONNRESET|ECONNREFUSED|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|socket hang up|fetch failed|connection (?:reset|refused|closed|error)|temporarily unavailable/i;
+import {randomBytes,randomUUID,createHash}from'node:crypto';import {readFileSync,existsSync,mkdirSync,writeFileSync,createWriteStream,statSync,readdirSync,openSync,readSync,closeSync,fsyncSync,renameSync,unlinkSync,realpathSync,copyFileSync,constants as constants$1}from'node:fs';import path from'node:path';import {execFile,spawn}from'node:child_process';import readline,{createInterface}from'node:readline';import os from'node:os';import {access,constants,stat,open,readdir}from'node:fs/promises';const NETWORK_RE = /network issue|ECONNRESET|ECONNREFUSED|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|socket hang up|fetch failed|connection (?:reset|refused|closed|error)|temporarily unavailable/i;
 const TIMEOUT_RE = /timed? ?out|exceeded the .*budget|\btimeout\b/i;
 const AUTH_RE = /\b(?:unauthorized|unauthenticated)\b|authentication (?:failed|required)|invalid (?:api[ _-]?key|access token)|(?:access |auth |refresh )token (?:has )?expired|not (?:logged|signed) in|please (?:log|sign) in/i;
 const BUSY_RE = /resource[_ ]exhausted(?!.*(?:insufficient|balance|credits|funds|billing|recharge|\b402\b))|no spare capacity|\b503\b|\bservice unavailable\b|\boverloaded\b|provider busy/i;
@@ -1652,6 +1652,223 @@ function buildEscalationContext(shape, outputTail) {
         return head;
     return `${head}\n\nLast output (tail, may be truncated):\n${tail.slice(-4e3)}`;
 }/**
+ * providers/discovery.ts — shared plumbing for lazy `listModels()` implementations.
+ * Never called at startup; every helper here is I/O on demand and never throws.
+ */
+const DEFAULT_DISCOVERY_TIMEOUT_MS = 10_000;
+const runCapture = (bin, args, timeoutMs) => new Promise((resolve) => {
+    try {
+        execFile(bin, args, { timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024, encoding: 'utf8', env: process.env }, (err, stdout, stderr) => {
+            if (err) {
+                const killed = err.killed === true;
+                const detail = killed ? `timed out after ${timeoutMs} ms` : err.message;
+                resolve({ stdout: stdout ?? '', error: `${bin} ${args.join(' ')}: ${detail}${stderr ? ` (${String(stderr).trim().slice(0, 200)})` : ''}` });
+                return;
+            }
+            resolve({ stdout: stdout ?? '' });
+        });
+    }
+    catch (e) {
+        resolve({ stdout: '', error: e instanceof Error ? e.message : String(e) });
+    }
+});
+/** Read a file as text, undefined on any failure. */
+function readTextSafe$1(file) {
+    try {
+        return readFileSync(file, 'utf8');
+    }
+    catch {
+        return undefined;
+    }
+}
+/** Home-relative config dir: first non-empty env var wins, else ~/<fallback>. */
+function configDir(envNames, fallback) {
+    for (const n of envNames) {
+        const v = process.env[n];
+        if (v !== undefined && v !== '')
+            return v;
+    }
+    return path.join(process.env['HOME'] ?? os.homedir(), fallback);
+}
+function errMessage(e) {
+    return e instanceof Error ? e.message : String(e);
+}
+/** Top-level `key = "value"` pairs of a config.toml (stops at the first [table]). */
+function parseTomlTopLevel(text) {
+    const out = {};
+    for (const raw of text.split(/\r?\n/)) {
+        const line = raw.trim();
+        if (line.startsWith('['))
+            break;
+        const m = line.match(/^([A-Za-z0-9_.-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s#]+))/);
+        if (m)
+            out[m[1]] = m[2] ?? m[3] ?? m[4] ?? '';
+    }
+    return out;
+}/** Account observations, not job token counts. Project only quota fields: the
+ * same responses contain account identities, console links and other private data. */
+function row(v) {
+    return v && typeof v === 'object' && !Array.isArray(v) ? v : {};
+}
+const rows = (v) => Array.isArray(v) ? v.map(row) : [];
+const flag = (v) => typeof v === 'boolean' ? v : undefined;
+const amount = (v) => typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : undefined;
+const decimal = (v) => typeof v === 'string' && /^\d+(\.\d+)?$/.test(v) ? v : undefined;
+const label = (v) => typeof v === 'string' && /^[\w .:/()-]{1,96}$/.test(v) ? v : undefined;
+function reset(value, scale = 1) {
+    const ms = typeof value === 'number' ? value * scale : typeof value === 'string' ? Date.parse(value) : NaN;
+    return ms > 0 && ms <= 8.64e15 ? new Date(ms).toISOString() : undefined;
+}
+// Keep stdin open until the last reply; app-server discards queued calls on EOF.
+// No thread/turn creation, proactive token refresh, reserve opt-in or credit redemption.
+async function codexUsage(bin) {
+    const child = spawn(bin, ['app-server'], { stdio: ['pipe', 'pipe', 'ignore'], timeout: DEFAULT_DISCOVERY_TIMEOUT_MS, killSignal: 'SIGKILL' });
+    const lines = createInterface({ input: child.stdout });
+    child.on('error', () => lines.close());
+    child.stdin.on('error', () => lines.close());
+    const send = (id, method, params = {}) => child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
+    let account;
+    try {
+        send(1, 'initialize', { clientInfo: { name: 'agent-smith', version: '1' } });
+        for await (const line of lines) {
+            const { id, method, result, error } = row(JSON.parse(line));
+            if (method !== undefined || id === undefined)
+                continue;
+            if (error)
+                break;
+            if (id === 1) {
+                send(undefined, 'initialized');
+                send(2, 'account/read', { refreshToken: false });
+            }
+            else if (id === 2) {
+                account = row(row(result).account);
+                if (account.type !== 'chatgpt')
+                    break;
+                send(3, 'account/rateLimits/read', { excludeResetCreditDetails: true });
+            }
+            else if (id === 3 && account)
+                return codexSnapshot(account, row(result));
+        }
+        if (!account)
+            throw new Error('No Codex account reading');
+        return codexSnapshot(account, {});
+    }
+    finally {
+        lines.close();
+        child.stdin.end();
+        child.kill();
+    }
+}
+function codexBucket(id, bucket) {
+    const credits = row(bucket.credits), cap = row(bucket.individualLimit);
+    const windows = ['primary', 'secondary'].flatMap(name => {
+        const w = row(bucket[name]);
+        const usedPercent = amount(w.usedPercent);
+        if (usedPercent === undefined)
+            return [];
+        return [{ name, usedPercent, durationMinutes: amount(w.windowDurationMins), resetsAt: reset(w.resetsAt, 1000) }];
+    });
+    return {
+        id: label(bucket.limitId) ?? label(id), model: label(bucket.normalModelSlug), windows,
+        limitReached: label(bucket.rateLimitReachedType), spendControlReached: flag(bucket.spendControlReached),
+        credits: bucket.credits ? { hasCredits: flag(credits.hasCredits), unlimited: flag(credits.unlimited), balance: decimal(credits.balance) } : undefined,
+        individualLimit: bucket.individualLimit ? {
+            unit: label(cap.unit) ?? 'credit', used: decimal(cap.used), limit: cap.limit === 'unlimited' ? 'unlimited' : decimal(cap.limit), resetsAt: reset(cap.resetsAt, 1000),
+        } : undefined,
+    };
+}
+function codexSnapshot(account, result) {
+    const source = 'codex app-server account/read';
+    if (account.type === 'apiKey')
+        return { source, scope: 'Codex API key', billing: 'api', warning: 'API usage may incur charges. Subscription allowance does not apply.' };
+    if (account.type !== 'chatgpt')
+        return { source, scope: 'Codex', billing: 'unknown', warning: 'No supported account reading.' };
+    const plan = label(account.planType);
+    const billing = plan === 'free' ? 'free' : plan?.endsWith('_usage_based') || plan === 'hc_consumption' ? 'usage-based'
+        : plan && /^(plus|go|pro|prolite|promax|team|business|edu|edu_plus|edu_pro)$/.test(plan) ? 'subscription' : 'unknown';
+    const entries = Object.entries(row(result.rateLimitsByLimitId));
+    const buckets = entries.map(([id, b]) => codexBucket(id, row(b)));
+    // Older servers have just the legacy bucket. Newer ones normally mirror it
+    // in the map; preserve a distinct legacy bucket without counting it twice.
+    const legacy = row(result.rateLimits);
+    if (result.rateLimits && (!buckets.length || (legacy.limitId && !buckets.some(b => b.id === legacy.limitId)))) {
+        buckets.unshift(codexBucket('default', legacy));
+    }
+    const ordinaryUsageAllowed = flag(result.ordinaryUsageAllowed);
+    const blocked = ordinaryUsageAllowed === false || buckets.some(b => b.spendControlReached || b.limitReached || b.windows.some(w => w.usedPercent >= 100));
+    return {
+        source: buckets.length ? `${source} + account/rateLimits/read` : source, scope: 'ChatGPT', billing, plan, buckets,
+        ordinaryUsageAllowed, resetCreditsAvailable: amount(row(result.rateLimitResetCredits).availableCount),
+        warning: blocked ? 'Included usage is blocked or a bucket is limited. Further work may fail or use credits. Confirm paid use with the user.'
+            : billing === 'usage-based' ? 'Metered plan; usage may incur charges.'
+                : ordinaryUsageAllowed !== true ? 'Included usage unconfirmed. A credit balance is not permission to spend.' : undefined,
+    };
+}
+async function readJson(bin, args) {
+    const { stdout, error } = await runCapture(bin, args, DEFAULT_DISCOVERY_TIMEOUT_MS);
+    if (error)
+        throw new Error('Usage unavailable'); // Never forward provider stderr.
+    return row(JSON.parse(stdout));
+}
+async function opencodeUsage(bin) {
+    const source = 'opencode api GET /api/experimental/usage/limits';
+    const data = row((await readJson(bin, ['api', 'GET', '/api/experimental/usage/limits'])).data);
+    const go = row(data.go);
+    const windows = ['rolling', 'weekly', 'monthly'].flatMap(name => {
+        const w = row(go[name]);
+        const usedPercent = amount(w.percent);
+        if (usedPercent === undefined)
+            return [];
+        return [{ name, usedPercent, limited: flag(w.limited), resetsAt: reset(w.resetsAt) }];
+    });
+    const budgets = rows(data.budgets).map(b => ({
+        limitUsd: amount(b.limit), spentUsd: amount(b.spent), resetsAt: reset(b.resetsAt), scope: label(b.scope), per: label(b.per), coverage: label(b.coverage),
+        shared: flag(b.shared), inputPriceAtLeastUsdPerMillion: amount(b.inputPriceAtLeast),
+        vendors: Array.isArray(b.vendors) ? b.vendors.map(label).filter(Boolean) : undefined,
+        models: rows(b.models).map(m => ({ provider: label(m.providerID), model: label(m.modelID), spentUsd: amount(m.spent) })),
+    }));
+    return {
+        source, scope: 'OpenCode workspace', billing: 'unknown',
+        ...(windows.length ? { buckets: [{ id: 'Go', billing: 'subscription', windows }] } : {}),
+        ...(budgets.length ? { budgets } : {}),
+        warning: windows.length ? 'Go limits apply only to Go. Other routes may bill separately.' : 'No Go allowance reported. Billing depends on the model route.',
+    };
+}
+async function agyUsage(bin) {
+    // A missing quota alone says nothing about plan or cost. Only use the CLI's
+    // sign-in category; never return the email, project ID or provider errors.
+    const [login, raw] = await Promise.all([
+        runCapture(bin, ['login', '--status'], DEFAULT_DISCOVERY_TIMEOUT_MS),
+        readJson(bin, ['usage', '--json']).catch(() => ({})),
+    ]);
+    const cloud = !login.error && login.stdout.includes('(Google Cloud / Enterprise');
+    const project = cloud && login.stdout.includes('Google Cloud / Enterprise, project:');
+    const summary = row(raw.quota ?? raw.quotaSummary ?? raw);
+    const credits = row(raw.credits ?? raw);
+    const plan = label(credits.plan_name ?? raw.plan_name);
+    const grouped = rows(summary.groups).flatMap(g => rows(g.buckets).map((b) => ({ group: g.name ?? g.displayName, ...b })));
+    const buckets = [...rows(summary.buckets), ...grouped].flatMap(b => {
+        const fraction = amount(b.remainingFraction ?? b.remaining_fraction);
+        const remainingFraction = fraction !== undefined && fraction <= 1 ? fraction : undefined;
+        const remainingAmount = amount(b.remaining_amount);
+        if (remainingFraction === undefined && remainingAmount === undefined && b.disabled !== true)
+            return [];
+        return [{
+                id: label(b.id ?? b.bucketId ?? b.group_bucket_id), name: label(b.name), disabled: flag(b.disabled),
+                group: label(b.group), model: label(b.modelId ?? b.model_id),
+                windows: [{ name: label(b.window), remainingFraction, remainingAmount, resetsAt: reset(b.resetTime ?? b.reset_time) }],
+            }];
+    });
+    const billing = project ? 'usage-based' : cloud ? 'unknown'
+        : /^(Google AI (Plus|Pro|Ultra)|Google One)$/i.test(plan ?? '') ? 'subscription'
+            : /^(Free|Google AI Free)$/i.test(plan ?? '') ? 'free' : 'unknown';
+    return {
+        source: 'agy login --status + usage --json', scope: project ? 'Google Cloud project' : cloud ? 'Google Cloud / Enterprise' : 'Antigravity',
+        billing, plan, buckets, remainingCredits: amount(credits.remaining_credits),
+        warning: project ? 'Project usage may incur charges. No Cloud billing balance or spending cap is reported here.'
+            : buckets.length ? 'Quota does not establish how extra usage is billed.' : 'No recognized quota windows.',
+    };
+}/**
  * failure-text.ts — the short error strings the adapters share.
  *
  * One spelling per case, so every provider fails in the same words. Detail that
@@ -1701,7 +1918,27 @@ function recoveredErrorText(label, message, at) {
     const detail = flat.length > 140 ? `${flat.slice(0, 139)}…` : flat;
     const clock = /^\d{4}-\d\d-\d\dT(\d\d:\d\d)/.exec(at)?.[1];
     return `recovered from ${label}${clock === undefined ? '' : ` at ${clock} UTC`}${detail === '' ? '' : `: ${detail}`}`;
-}const pathProbeCache = new Map();
+}/** Sum per-step counters without inventing zeros for unreported fields. */
+function addUsage(previous, next) {
+    if (previous === undefined)
+        return { ...next };
+    const out = { ...previous };
+    const add = (key) => {
+        const a = previous[key];
+        const b = next[key];
+        if (a === undefined && b === undefined)
+            return;
+        out[key] = (a ?? 0) + (b ?? 0);
+    };
+    add('inputTokens');
+    add('outputTokens');
+    add('thinkingTokens');
+    add('cacheReadTokens');
+    add('cacheWriteTokens');
+    add('totalTokens');
+    return out;
+}
+const pathProbeCache = new Map();
 async function probeExecutable(target) {
     try {
         await access(target, constants.X_OK);
@@ -2250,60 +2487,6 @@ async function runNdjsonWorker(cfg) {
         events: bus.events,
         ...(input !== undefined ? { send: (text) => input.send(text) } : {}),
     };
-}/**
- * providers/discovery.ts — shared plumbing for lazy `listModels()` implementations.
- * Never called at startup; every helper here is I/O on demand and never throws.
- */
-const DEFAULT_DISCOVERY_TIMEOUT_MS = 10_000;
-const runCapture = (bin, args, timeoutMs) => new Promise((resolve) => {
-    try {
-        execFile(bin, args, { timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024, encoding: 'utf8', env: process.env }, (err, stdout, stderr) => {
-            if (err) {
-                const killed = err.killed === true;
-                const detail = killed ? `timed out after ${timeoutMs} ms` : err.message;
-                resolve({ stdout: stdout ?? '', error: `${bin} ${args.join(' ')}: ${detail}${stderr ? ` (${String(stderr).trim().slice(0, 200)})` : ''}` });
-                return;
-            }
-            resolve({ stdout: stdout ?? '' });
-        });
-    }
-    catch (e) {
-        resolve({ stdout: '', error: e instanceof Error ? e.message : String(e) });
-    }
-});
-/** Read a file as text, undefined on any failure. */
-function readTextSafe$1(file) {
-    try {
-        return readFileSync(file, 'utf8');
-    }
-    catch {
-        return undefined;
-    }
-}
-/** Home-relative config dir: first non-empty env var wins, else ~/<fallback>. */
-function configDir(envNames, fallback) {
-    for (const n of envNames) {
-        const v = process.env[n];
-        if (v !== undefined && v !== '')
-            return v;
-    }
-    return path.join(process.env['HOME'] ?? os.homedir(), fallback);
-}
-function errMessage(e) {
-    return e instanceof Error ? e.message : String(e);
-}
-/** Top-level `key = "value"` pairs of a config.toml (stops at the first [table]). */
-function parseTomlTopLevel(text) {
-    const out = {};
-    for (const raw of text.split(/\r?\n/)) {
-        const line = raw.trim();
-        if (line.startsWith('['))
-            break;
-        const m = line.match(/^([A-Za-z0-9_.-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s#]+))/);
-        if (m)
-            out[m[1]] = m[2] ?? m[3] ?? m[4] ?? '';
-    }
-    return out;
 }const BOOKKEEPING_TOOLS = {
     opencode: new Set(['todowrite']),
     kimi: new Set(['TodoList']),
@@ -4044,6 +4227,7 @@ function recoveredNotice(final, resultEvent) {
 }
 function createAgyTranslator(maxChars) {
     const steps = new Map();
+    const stepUsage = new Map();
     const answer = createAnswer('agy');
     const denials = [];
     let sawErrorStep = false;
@@ -4084,8 +4268,11 @@ function createAgyTranslator(maxChars) {
             if (state === 'DONE' && stepType !== 'error_message')
                 progressedAfterError = true;
             const usage = toTokenUsage$4(su.usage);
-            if (usage !== undefined)
+            if (usage !== undefined) {
+                if (su.step_index !== undefined && state !== 'ACTIVE')
+                    stepUsage.set(stepIndex, usage);
                 out.push({ kind: 'usage', at, usage });
+            }
             // --- agent prose / thinking --------------------------------------------
             if (stepType === 'agent_response') {
                 const delta = su.text_delta;
@@ -4197,6 +4384,7 @@ function createAgyTranslator(maxChars) {
         onEvent,
         answer,
         denials,
+        stepUsage,
         stepsWereTools: () => [...steps.values()].some((m) => m.tool !== undefined),
         errorIsStale,
     };
@@ -4211,7 +4399,12 @@ function buildResult$4(args) {
     args.answer.providerFinal(resultEvent?.response, 'run-prose');
     const response = args.answer.value();
     const reportedStatus = resultEvent?.status;
-    const usage = toTokenUsage$4(resultEvent?.usage);
+    // On --conversation, result.usage includes every previous turn. Only
+    // the current invocation's step counters belong to this job. No steps = unknown.
+    let usage = args.resumedSteps ? undefined : toTokenUsage$4(resultEvent?.usage);
+    if (args.resumedSteps)
+        for (const step of args.resumedSteps.values())
+            usage = addUsage(usage, step);
     // Normalize agy's denied_actions into our shape. Present-but-empty is the
     // same as absent, so we only set the field when it actually means something.
     // Two SOURCES are merged: the per-tool TOOL_ERROR denials we saw during the
@@ -4434,6 +4627,7 @@ function spawnAgy(spec, deps = { createReader: createAgyTeamReader, pollMs: AGY_
         buildResult: (ctx) => buildResult$4({
             ...ctx,
             resultEvent,
+            resumedSteps: spec.conversation ? translator.stepUsage : undefined,
             denials: translator.denials,
             sawAnyToolCall: translator.stepsWereTools(),
             errorIsStale: translator.errorIsStale(),
@@ -4448,6 +4642,7 @@ function spawnAgy(spec, deps = { createReader: createAgyTeamReader, pollMs: AGY_
 const agyProvider = {
     name: 'agy',
     defaultUnrestricted: true,
+    accountUsage: () => agyUsage(agyBinary()),
     available: () => binaryAvailable(agyBinary()),
     describeSandbox: sandboxPlan$4,
     listModels: (options) => listAgyModels(runCapture, options),
@@ -5716,6 +5911,7 @@ const codexProvider = {
     name: 'codex',
     defaultUnrestricted: false,
     harnessDefaults: () => codexHarnessDefaults(),
+    accountUsage: () => codexUsage(codexBinary()),
     available: () => binaryAvailable(codexBinary()),
     describeSandbox: sandboxPlan$2,
     listModels: (options) => listCodexModels(runCapture, options),
@@ -5737,7 +5933,92 @@ const codexProvider = {
             buildResult: (ctx) => buildResult$2({ ...ctx, tx }),
         });
     },
-};function kimiBinary() {
+};/** Kimi is a harness. Read only its selected official route; a Moonshot API
+ * wallet and a Kimi Code subscription are different accounts and units. */
+const finite = (v) => typeof v === 'number' && Number.isFinite(v) ? v : undefined;
+const count = (v) => finite(typeof v === 'string' && /^\d+(\.\d+)?$/.test(v) ? Number(v) : v);
+// Fixed destinations, no redirects, no refreshes. Never expose raw bodies,
+// network errors, or the raw provider-list output (it contains API keys).
+async function get(url, token, request) {
+    if (typeof token !== 'string' || !token || /[\s*]/.test(token))
+        return;
+    try {
+        const res = await request(url, {
+            headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
+            redirect: 'error', signal: AbortSignal.timeout(DEFAULT_DISCOVERY_TIMEOUT_MS),
+        });
+        if (res.ok)
+            return tryParseObject(await res.text());
+        await res.body?.cancel();
+    }
+    catch { /* Failed reads disclose nothing about the balance. */ }
+    return undefined;
+}
+function subscription(data) {
+    const windows = new Map();
+    function add(name, detail) {
+        if (!detail)
+            return;
+        const limit = count(detail.limit), remaining = count(detail.remaining);
+        const used = count(detail.used) ?? (limit && remaining !== undefined ? limit - remaining : undefined);
+        const ratio = count(detail.used_ratio) ?? (limit !== undefined && limit > 0 && used !== undefined ? used / limit : undefined);
+        if (ratio === undefined || !Number.isFinite(ratio * 100) || ratio < 0)
+            return;
+        const reset = Date.parse(str$1(detail, 'reset_time') ?? str$1(detail, 'resetTime') ?? '');
+        windows.set(name, { name, usedPercent: Number((ratio * 100).toFixed(6)),
+            resetsAt: Number.isFinite(reset) ? new Date(reset).toISOString() : undefined });
+    }
+    add('weekly', obj(data, 'usage'));
+    for (const entry of Array.isArray(data?.limits) ? data.limits : []) {
+        const window = obj(entry, 'window');
+        const duration = count(window?.duration);
+        if ((window?.timeUnit === 'TIME_UNIT_MINUTE' && duration === 300) || (window?.timeUnit === 'TIME_UNIT_HOUR' && duration === 5))
+            add('rolling', obj(entry, 'detail'));
+        if (window?.timeUnit === 'TIME_UNIT_WEEK' && duration === 1)
+            add('weekly', obj(entry, 'detail'));
+    }
+    // Current precise ratios supersede rounded legacy counts, not extra windows.
+    const usages = obj(data, 'usages');
+    add('rolling', obj(usages, 'limit_5h'));
+    add('weekly', obj(usages, 'limit_7d'));
+    add('monthly-total', obj(usages, 'limit_month_total'));
+    add('monthly-code', obj(usages, 'limit_month_code'));
+    const level = str$1(obj(obj(data, 'user'), 'membership'), 'level');
+    const plan = level && /^LEVEL_[A-Z_]{1,40}$/.test(level) ? level : undefined;
+    return {
+        source: 'Kimi Code /coding/v1/usages', scope: 'Kimi Code', plan,
+        billing: plan === 'LEVEL_FREE' ? 'free' : windows.size ? 'subscription' : 'unknown',
+        buckets: windows.size ? [{ id: 'Kimi Code', windows: [...windows.values()] }] : [],
+        warning: windows.size ? 'Plan limits are not API funds. Extra usage may bill separately.'
+            : 'No subscription windows available. Check Kimi Code sign-in and plan.',
+    };
+}
+async function kimiUsage(config, model, home, request = fetch) {
+    const providers = obj(config, 'providers') ?? {};
+    const ids = Object.keys(providers);
+    const selected = model ? str$1(obj(obj(config, 'models'), model), 'provider') : undefined;
+    const id = selected ?? (ids.length === 1 ? ids[0] : undefined);
+    const route = id && Object.hasOwn(providers, id) ? obj(providers, id) : undefined;
+    if (route && id === 'managed:kimi-code') {
+        const auth = tryParseObject(readTextSafe$1(path.join(home, 'credentials', 'kimi-code.json')) ?? '');
+        const active = (count(auth?.expires_at) ?? 0) > Date.now() / 1000;
+        return subscription(active ? await get('https://api.kimi.com/coding/v1/usages', auth?.access_token, request) : undefined);
+    }
+    const base = str$1(route, 'baseUrl')?.replace(/\/$/, '');
+    if (base !== 'https://api.moonshot.ai/v1' && base !== 'https://api.moonshot.cn/v1') {
+        return { source: 'kimi provider list', scope: 'Kimi', billing: 'unknown', warning: 'No unambiguous supported billing route.' };
+    }
+    const currency = base === 'https://api.moonshot.ai/v1' ? 'USD' : 'CNY';
+    const body = await get(`${base}/users/me/balance`, route?.apiKey, request);
+    const data = body?.status === false ? undefined : obj(body, 'data');
+    const available = finite(data?.available_balance);
+    return {
+        scope: 'Moonshot API', source: `${base}/users/me/balance`, billing: 'api',
+        // Cash can be negative. Only the provider determines available funds.
+        balance: available === undefined ? undefined : { currency, available, cash: finite(data?.cash_balance), vouchers: finite(data?.voucher_balance) },
+        warning: available === undefined ? 'API billed; balance unavailable.' : available <= 0 ? 'No available API balance.' : 'API calls spend wallet funds. Confirm paid use with the user.',
+    };
+}function kimiBinary() {
     return process.env['AGENT_SMITH_KIMI_BIN'] ?? 'kimi';
 }
 function kimiHome() {
@@ -6115,6 +6396,9 @@ function parseKimiModels(stdout) {
     }
     return out;
 }
+function providerConfig(run, timeout = DEFAULT_DISCOVERY_TIMEOUT_MS) {
+    return run(kimiBinary(), ['provider', 'list', '--json'], timeout);
+}
 async function listKimiModels(run, options, home = kimiHome()) {
     const cat = {
         provider: 'kimi',
@@ -6125,7 +6409,7 @@ async function listKimiModels(run, options, home = kimiHome()) {
         verified: true,
     };
     try {
-        const r = await run(kimiBinary(), ['provider', 'list', '--json'], options?.timeoutMs ?? DEFAULT_DISCOVERY_TIMEOUT_MS);
+        const r = await providerConfig(run, options?.timeoutMs);
         const models = r.error === undefined ? parseKimiModels(r.stdout) : undefined;
         if (models !== undefined && models.length > 0)
             cat.models = models;
@@ -6156,6 +6440,12 @@ const kimiProvider = {
     supportsEffort: false,
     defaultUnrestricted: 'always',
     harnessDefaults: () => kimiHarnessDefaults(),
+    async accountUsage() {
+        const { stdout, error } = await providerConfig(runCapture);
+        if (error)
+            throw new Error('Kimi account discovery failed');
+        return kimiUsage(tryParseObject(stdout) ?? {}, kimiHarnessDefaults().model, kimiHome());
+    },
     available: () => binaryAvailable(kimiBinary()),
     describeSandbox: sandboxPlan$1,
     listModels: (options) => listKimiModels(runCapture, options),
@@ -6451,29 +6741,6 @@ function toTokenUsage(usage) {
     if (total !== undefined)
         out.totalTokens = total;
     return Object.keys(out).length > 0 ? out : undefined;
-}
-/**
- * `step_finish` reports ONE step's counters; a job has many steps. Sum them so
- * the caller sees the job's usage rather than only the last step's.
- */
-function addUsage(previous, next) {
-    if (previous === undefined)
-        return { ...next };
-    const out = { ...previous };
-    const add = (key) => {
-        const a = previous[key];
-        const b = next[key];
-        if (a === undefined && b === undefined)
-            return;
-        out[key] = (a ?? 0) + (b ?? 0);
-    };
-    add('inputTokens');
-    add('outputTokens');
-    add('thinkingTokens');
-    add('cacheReadTokens');
-    add('cacheWriteTokens');
-    add('totalTokens');
-    return out;
 }
 /** Terminal-state words we might see on a tool part. */
 const DONE_WORDS = new Set(['completed', 'complete', 'done', 'success', 'succeeded', 'finished']);
@@ -6883,6 +7150,7 @@ async function listOpencodeModels(run, options) {
 const opencodeProvider = {
     name: 'opencode',
     defaultUnrestricted: false,
+    accountUsage: () => opencodeUsage(opencodeBinary()),
     available: () => binaryAvailable(opencodeBinary()),
     describeSandbox: sandboxPlan,
     listModels: (options) => listOpencodeModels(runCapture, options),
@@ -7290,6 +7558,7 @@ class JobWriter {
             error: null,
             deniedActions: [],
             usage: null,
+            ...(input.provider === 'agy' && turn > 1 ? { usageScope: 'turn' } : {}),
             toolCalls: 0,
             pipeline: input.pipeline,
             stage: input.stage,
@@ -9949,8 +10218,10 @@ class AgentSmithReader {
             role: manifest?.role ?? manifest?.mode ?? null,
             latestSummary: progress?.latestSummary ?? manifest?.latestSummary ?? null,
             summarySource: progress?.summarySource ?? manifest?.summarySource ?? null,
+            cwd: manifest?.cwd ?? null,
             [SMITH_PAYLOAD.mode]: manifest?.mode ?? null,
             [SMITH_PAYLOAD.model]: manifest?.model ?? null,
+            ...(manifest?.modelResolved === undefined ? {} : { modelResolved: manifest.modelResolved }),
             [SMITH_PAYLOAD.effort]: manifest?.effort ?? null,
             [SMITH_PAYLOAD.status]: orphan?.status ?? manifest?.status ?? null,
             [SMITH_PAYLOAD.task]: manifest?.task ?? null,
@@ -9965,7 +10236,9 @@ class AgentSmithReader {
             [SMITH_PAYLOAD.error]: orphan?.reason ?? manifest?.error ?? null,
             reason: orphan?.reason ?? manifest?.reason ?? null,
             [SMITH_PAYLOAD.deniedActions]: normalizeDenials(manifest?.deniedActions),
-            [SMITH_PAYLOAD.usage]: manifest?.usage ?? null,
+            // Old agy follow-ups included previous turns. Keep the job, not its ambiguous counters.
+            [SMITH_PAYLOAD.usage]: manifest?.provider === 'agy' && turn > 1 && manifest.usageScope !== 'turn'
+                ? null : manifest?.usage ?? null,
             ...(Array.isArray(manifest?.changedFiles) && manifest.changedFilesTruncated !== true
                 ? { changed_files: manifest.changedFiles } : {}),
             [SMITH_PAYLOAD.toolCalls]: progress?.toolCalls ?? manifest?.toolCalls ?? null,
@@ -10205,4 +10478,4 @@ function asUsage(v) {
 /** Normalize a raw agent-smith job snapshot. */
 function normalize(raw) {
     return smithNormalizer(raw);
-}export{normalizeContinuationKind as $,AgentSmithReader as A,normalize as B,errMessage as C,DEFAULT_TIMEOUT_MS as D,probeAvailability as E,FILES as F,writeJsonAtomic as G,writeAtomic as H,SCHEMA_VERSION as I,validOwnerPid as J,reportFor as K,cwdFacts as L,MODES as M,normalizeDenials as N,deriveOrphan as O,PROVIDERS as P,deriveStatus as Q,failureFields as R,STAGE_PROMPTS as S,REASONS as T,writeAcceptance as U,createMarker as V,withoutAnswer as W,WORKERS_DIR as X,jobsDir as Y,parseWorkerIndex as Z,getProvider as _,MODE_PRESETS as a,reasonFromText as a0,fileSig as a1,JobWriter as a2,effectiveUnrestricted as a3,newJobId$1 as a4,newWorkerId as a5,markAcceptancePending as a6,humanDuration as a7,pipeEvents as a8,checksAbortRequested as a9,verdictBlock as aa,runAcceptance as ab,senderOf as ac,taskTitle as ad,markAcceptanceSuperseded as ae,pickHead as af,compareTurnPriority as ag,computeStaleReads as ah,SMITH_PAYLOAD as ai,isForgeStatus as aj,noticeReason as ak,readJsonSafe as al,summarizeNoticeChecks as am,workerIndexPath as an,newestTeamEventAt as ao,toolLabel as ap,waitingOnSummary as aq,SWARM_WAIT as ar,checksReason as as,inheritContinuedProviders as b,classify as c,stageMode as d,jobDir as e,failedCheckMap as f,jobFile as g,hasTeam as h,isTerminalStatus as i,jobSummary as j,readAcceptance as k,cancelPipeline as l,missingPipelineError as m,pipelineRecordPath as n,isWorkerIdle as o,providerNames as p,findProvider as q,readPipeline as r,startPipeline as s,teamCounts as t,effectiveDefaultUnrestricted as u,validateSpec as v,isMode as w,isTerminalForgeStatus as x,readManifest as y,ownerAlive as z};
+}export{normalizeContinuationKind as $,AgentSmithReader as A,normalize as B,errMessage as C,DEFAULT_TIMEOUT_MS as D,probeAvailability as E,FILES as F,writeJsonAtomic as G,writeAtomic as H,SCHEMA_VERSION as I,validOwnerPid as J,reportFor as K,cwdFacts as L,MODES as M,normalizeDenials as N,deriveOrphan as O,PROVIDERS as P,deriveStatus as Q,REASONS as R,STAGE_PROMPTS as S,failureFields as T,writeAcceptance as U,createMarker as V,withoutAnswer as W,WORKERS_DIR as X,jobsDir as Y,parseWorkerIndex as Z,getProvider as _,MODE_PRESETS as a,reasonFromText as a0,fileSig as a1,JobWriter as a2,effectiveUnrestricted as a3,newJobId$1 as a4,newWorkerId as a5,markAcceptancePending as a6,humanDuration as a7,pipeEvents as a8,checksAbortRequested as a9,verdictBlock as aa,runAcceptance as ab,senderOf as ac,taskTitle as ad,markAcceptanceSuperseded as ae,pickHead as af,compareTurnPriority as ag,computeStaleReads as ah,SMITH_PAYLOAD as ai,isForgeStatus as aj,noticeReason as ak,readJsonSafe as al,summarizeNoticeChecks as am,workerIndexPath as an,newestTeamEventAt as ao,toolLabel as ap,waitingOnSummary as aq,SWARM_WAIT as ar,checksReason as as,inheritContinuedProviders as b,classify as c,stageMode as d,jobDir as e,failedCheckMap as f,jobFile as g,hasTeam as h,isTerminalStatus as i,jobSummary as j,readAcceptance as k,cancelPipeline as l,missingPipelineError as m,pipelineRecordPath as n,isWorkerIdle as o,providerNames as p,findProvider as q,readPipeline as r,startPipeline as s,teamCounts as t,effectiveDefaultUnrestricted as u,validateSpec as v,isMode as w,isTerminalForgeStatus as x,readManifest as y,ownerAlive as z};

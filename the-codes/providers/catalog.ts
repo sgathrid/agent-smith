@@ -9,6 +9,7 @@ import path from 'node:path';
 import { writeJsonAtomic } from '../forge/atomic.ts';
 import { errMessage } from './discovery.ts';
 import { PROVIDERS, findProvider, probeAvailability, type AvailabilityProbe } from './registry.ts';
+import type { AccountUsage } from './usage.ts';
 import type { ModelCatalog, Provider } from './types.ts';
 
 export interface CatalogOptions {
@@ -69,6 +70,7 @@ export function resetCatalogCacheForTest(
   overrides: { now?: () => number; providers?: () => readonly Provider[] } = {},
 ): void {
   cache.clear();
+  readings.clear();
   clock = overrides.now ?? Date.now;
   providerSource = overrides.providers ?? (() => PROVIDERS);
 }
@@ -174,4 +176,23 @@ export async function getCatalogs(options: CatalogOptions = {}): Promise<ModelCa
   } catch (e) {
     return [failed('*', errMessage(e))];
   }
+}
+
+// Never persist account observations with the repo's catalog or reuse a good
+// reading on error. Coalesce concurrent reads, including concurrent refreshes.
+type Reading = (AccountUsage & { observedAt: string }) | { billing: 'unknown'; warning: string };
+const readings = new Map<string, { expires: number; value: Promise<Reading> }>();
+export async function getAccountUsage(name: string, refresh: boolean): Promise<Reading> {
+  const provider = lookup(name);
+  if (!provider?.accountUsage) return { billing: 'unknown', warning: 'No account reader for this provider.' };
+  const hit = readings.get(name);
+  if (hit && (hit.expires === Infinity || (!refresh && hit.expires > clock()))) return hit.value;
+  const value: Promise<Reading> = provider.accountUsage()
+    .then(data => ({ ...data, observedAt: new Date(clock()).toISOString() }))
+    .catch(() => ({ billing: 'unknown' as const, warning: 'No account usage available from the CLI.' }));
+  const entry = { expires: Infinity, value };
+  readings.set(name, entry);
+  await value;
+  entry.expires = clock() + 30_000;
+  return value;
 }

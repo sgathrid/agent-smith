@@ -1,5 +1,4 @@
-import path from 'node:path';
-import { statSync } from 'node:fs';
+import { requireWorkingDirectory } from '../../../forge/spawn-request.ts';
 import { inheritContinuedProviders } from '../../../pipeline/pipeline.ts';
 import { EFFORTS, validateEnv, type Effort, type Stage, type StageCheck } from '../../../pipeline/types.ts';
 import { providerNames } from '../../../providers/registry.ts';
@@ -32,11 +31,7 @@ export function filesList(args: Record<string, unknown>): string[] | undefined {
 export function workingDirectory(args: Record<string, unknown>): string | undefined {
   const cwd = text(args, 'cwd');
   if (cwd === undefined) return undefined;
-  if (!path.isAbsolute(cwd)) throw new Error(`cwd must be an absolute path (got "${cwd}").`);
-  try {
-    if (statSync(cwd).isDirectory()) return cwd;
-  } catch {}
-  throw new Error(`cwd "${cwd}" is not a directory.`);
+  return requireWorkingDirectory(cwd);
 }
 export function number(args: Record<string, unknown>, key: string, max = Number.MAX_SAFE_INTEGER): number | undefined {
   const v = args[key]; if (v === undefined) return undefined;

@@ -38,6 +38,7 @@ import type { RunFn } from './discovery.ts';
 import { noResultText, stderrClause } from './failure-text.ts';
 import { createAnswer, emptyResponseVerdict, type Answer } from './answer.ts';
 import path from 'node:path';
+import { kimiUsage } from './kimi-usage.ts';
 import { planFromTool } from './plan.ts';
 
 export function kimiBinary(): string {
@@ -426,6 +427,10 @@ export function parseKimiModels(stdout: string): ModelInfo[] | undefined {
   return out;
 }
 
+function providerConfig(run: RunFn, timeout = DEFAULT_DISCOVERY_TIMEOUT_MS) {
+  return run(kimiBinary(), ['provider', 'list', '--json'], timeout);
+}
+
 export async function listKimiModels(
   run: RunFn,
   options?: ListModelsOptions,
@@ -440,7 +445,7 @@ export async function listKimiModels(
     verified: true,
   };
   try {
-    const r = await run(kimiBinary(), ['provider', 'list', '--json'], options?.timeoutMs ?? DEFAULT_DISCOVERY_TIMEOUT_MS);
+    const r = await providerConfig(run, options?.timeoutMs);
     const models = r.error === undefined ? parseKimiModels(r.stdout) : undefined;
     if (models !== undefined && models.length > 0) cat.models = models;
     else cat.error = r.error ?? '`kimi provider list --json` returned no models';
@@ -472,6 +477,11 @@ export const kimiProvider: Provider = {
 
   harnessDefaults: () => kimiHarnessDefaults(),
 
+  async accountUsage() {
+    const { stdout, error } = await providerConfig(runCapture);
+    if (error) throw new Error('Kimi account discovery failed');
+    return kimiUsage(tryParseObject(stdout) ?? {}, kimiHarnessDefaults().model, kimiHome());
+  },
   available: () => binaryAvailable(kimiBinary()),
 
   describeSandbox: sandboxPlan,
