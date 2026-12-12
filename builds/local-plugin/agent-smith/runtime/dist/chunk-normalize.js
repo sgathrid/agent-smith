@@ -1835,18 +1835,39 @@ async function opencodeUsage(bin) {
     };
 }
 async function agyUsage(bin) {
-    const raw = await readJson(bin, ['usage', '--json']);
-    const summary = row(raw.quotaSummary ?? raw);
-    const grouped = rows(summary.groups).flatMap(g => rows(g.buckets).map((b) => ({ group: g.displayName, ...b })));
+    // A missing quota alone says nothing about plan or cost. Only use the CLI's
+    // sign-in category; never return the email, project ID or provider errors.
+    const [login, raw] = await Promise.all([
+        runCapture(bin, ['login', '--status'], DEFAULT_DISCOVERY_TIMEOUT_MS),
+        readJson(bin, ['usage', '--json']).catch(() => ({})),
+    ]);
+    const cloud = !login.error && login.stdout.includes('(Google Cloud / Enterprise');
+    const project = cloud && login.stdout.includes('Google Cloud / Enterprise, project:');
+    const summary = row(raw.quota ?? raw.quotaSummary ?? raw);
+    const credits = row(raw.credits ?? raw);
+    const plan = label(credits.plan_name ?? raw.plan_name);
+    const grouped = rows(summary.groups).flatMap(g => rows(g.buckets).map((b) => ({ group: g.name ?? g.displayName, ...b })));
     const buckets = [...rows(summary.buckets), ...grouped].flatMap(b => {
-        const remaining = amount(b.remainingFraction ?? b.remaining_fraction);
-        if (remaining === undefined || remaining > 1)
+        const fraction = amount(b.remainingFraction ?? b.remaining_fraction);
+        const remainingFraction = fraction !== undefined && fraction <= 1 ? fraction : undefined;
+        const remainingAmount = amount(b.remaining_amount);
+        if (remainingFraction === undefined && remainingAmount === undefined && b.disabled !== true)
             return [];
-        return [{ id: label(b.bucketId ?? b.group_bucket_id ?? b.name), group: label(b.group), model: label(b.modelId ?? b.model_id),
-                windows: [{ name: label(b.window), remainingFraction: remaining, resetsAt: reset(b.resetTime ?? b.reset_time) }] }];
+        return [{
+                id: label(b.id ?? b.bucketId ?? b.group_bucket_id), name: label(b.name), disabled: flag(b.disabled),
+                group: label(b.group), model: label(b.modelId ?? b.model_id),
+                windows: [{ name: label(b.window), remainingFraction, remainingAmount, resetsAt: reset(b.resetTime ?? b.reset_time) }],
+            }];
     });
-    return { source: 'agy usage --json', scope: 'Antigravity', billing: 'unknown', buckets, remainingCredits: amount(raw.remaining_credits),
-        warning: buckets.length ? 'Quota does not establish how extra usage is billed.' : 'No recognized quota windows.' };
+    const billing = project ? 'usage-based' : cloud ? 'unknown'
+        : /^(Google AI (Plus|Pro|Ultra)|Google One)$/i.test(plan ?? '') ? 'subscription'
+            : /^(Free|Google AI Free)$/i.test(plan ?? '') ? 'free' : 'unknown';
+    return {
+        source: 'agy login --status + usage --json', scope: project ? 'Google Cloud project' : cloud ? 'Google Cloud / Enterprise' : 'Antigravity',
+        billing, plan, buckets, remainingCredits: amount(credits.remaining_credits),
+        warning: project ? 'Project usage may incur charges. No Cloud billing balance or spending cap is reported here.'
+            : buckets.length ? 'Quota does not establish how extra usage is billed.' : 'No recognized quota windows.',
+    };
 }/**
  * failure-text.ts — the short error strings the adapters share.
  *
@@ -5881,7 +5902,92 @@ const codexProvider = {
             buildResult: (ctx) => buildResult$2({ ...ctx, tx }),
         });
     },
-};function kimiBinary() {
+};/** Kimi is a harness. Read only its selected official route; a Moonshot API
+ * wallet and a Kimi Code subscription are different accounts and units. */
+const finite = (v) => typeof v === 'number' && Number.isFinite(v) ? v : undefined;
+const count = (v) => finite(typeof v === 'string' && /^\d+(\.\d+)?$/.test(v) ? Number(v) : v);
+// Fixed destinations, no redirects, no refreshes. Never expose raw bodies,
+// network errors, or the raw provider-list output (it contains API keys).
+async function get(url, token, request) {
+    if (typeof token !== 'string' || !token || /[\s*]/.test(token))
+        return;
+    try {
+        const res = await request(url, {
+            headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
+            redirect: 'error', signal: AbortSignal.timeout(DEFAULT_DISCOVERY_TIMEOUT_MS),
+        });
+        if (res.ok)
+            return tryParseObject(await res.text());
+        await res.body?.cancel();
+    }
+    catch { /* Failed reads disclose nothing about the balance. */ }
+    return undefined;
+}
+function subscription(data) {
+    const windows = new Map();
+    function add(name, detail) {
+        if (!detail)
+            return;
+        const limit = count(detail.limit), remaining = count(detail.remaining);
+        const used = count(detail.used) ?? (limit && remaining !== undefined ? limit - remaining : undefined);
+        const ratio = count(detail.used_ratio) ?? (limit !== undefined && limit > 0 && used !== undefined ? used / limit : undefined);
+        if (ratio === undefined || !Number.isFinite(ratio * 100) || ratio < 0)
+            return;
+        const reset = Date.parse(str$1(detail, 'reset_time') ?? str$1(detail, 'resetTime') ?? '');
+        windows.set(name, { name, usedPercent: Number((ratio * 100).toFixed(6)),
+            resetsAt: Number.isFinite(reset) ? new Date(reset).toISOString() : undefined });
+    }
+    add('weekly', obj(data, 'usage'));
+    for (const entry of Array.isArray(data?.limits) ? data.limits : []) {
+        const window = obj(entry, 'window');
+        const duration = count(window?.duration);
+        if ((window?.timeUnit === 'TIME_UNIT_MINUTE' && duration === 300) || (window?.timeUnit === 'TIME_UNIT_HOUR' && duration === 5))
+            add('rolling', obj(entry, 'detail'));
+        if (window?.timeUnit === 'TIME_UNIT_WEEK' && duration === 1)
+            add('weekly', obj(entry, 'detail'));
+    }
+    // Current precise ratios supersede rounded legacy counts, not extra windows.
+    const usages = obj(data, 'usages');
+    add('rolling', obj(usages, 'limit_5h'));
+    add('weekly', obj(usages, 'limit_7d'));
+    add('monthly-total', obj(usages, 'limit_month_total'));
+    add('monthly-code', obj(usages, 'limit_month_code'));
+    const level = str$1(obj(obj(data, 'user'), 'membership'), 'level');
+    const plan = level && /^LEVEL_[A-Z_]{1,40}$/.test(level) ? level : undefined;
+    return {
+        source: 'Kimi Code /coding/v1/usages', scope: 'Kimi Code', plan,
+        billing: plan === 'LEVEL_FREE' ? 'free' : windows.size ? 'subscription' : 'unknown',
+        buckets: windows.size ? [{ id: 'Kimi Code', windows: [...windows.values()] }] : [],
+        warning: windows.size ? 'Plan limits are not API funds. Extra usage may bill separately.'
+            : 'No subscription windows available. Check Kimi Code sign-in and plan.',
+    };
+}
+async function kimiUsage(config, model, home, request = fetch) {
+    const providers = obj(config, 'providers') ?? {};
+    const ids = Object.keys(providers);
+    const selected = model ? str$1(obj(obj(config, 'models'), model), 'provider') : undefined;
+    const id = selected ?? (ids.length === 1 ? ids[0] : undefined);
+    const route = id && Object.hasOwn(providers, id) ? obj(providers, id) : undefined;
+    if (route && id === 'managed:kimi-code') {
+        const auth = tryParseObject(readTextSafe$1(path.join(home, 'credentials', 'kimi-code.json')) ?? '');
+        const active = (count(auth?.expires_at) ?? 0) > Date.now() / 1000;
+        return subscription(active ? await get('https://api.kimi.com/coding/v1/usages', auth?.access_token, request) : undefined);
+    }
+    const base = str$1(route, 'baseUrl')?.replace(/\/$/, '');
+    if (base !== 'https://api.moonshot.ai/v1' && base !== 'https://api.moonshot.cn/v1') {
+        return { source: 'kimi provider list', scope: 'Kimi', billing: 'unknown', warning: 'No unambiguous supported billing route.' };
+    }
+    const currency = base === 'https://api.moonshot.ai/v1' ? 'USD' : 'CNY';
+    const body = await get(`${base}/users/me/balance`, route?.apiKey, request);
+    const data = body?.status === false ? undefined : obj(body, 'data');
+    const available = finite(data?.available_balance);
+    return {
+        scope: 'Moonshot API', source: `${base}/users/me/balance`, billing: 'api',
+        // Cash can be negative. Only the provider determines available funds.
+        balance: available === undefined ? undefined : { currency, available, cash: finite(data?.cash_balance), vouchers: finite(data?.voucher_balance) },
+        warning: available === undefined ? 'API billed; balance unavailable.' : available <= 0 ? 'No available API balance.' : 'API calls spend wallet funds. Confirm paid use with the user.',
+    };
+}function kimiBinary() {
     return process.env['AGENT_SMITH_KIMI_BIN'] ?? 'kimi';
 }
 function kimiHome() {
@@ -6259,6 +6365,9 @@ function parseKimiModels(stdout) {
     }
     return out;
 }
+function providerConfig(run, timeout = DEFAULT_DISCOVERY_TIMEOUT_MS) {
+    return run(kimiBinary(), ['provider', 'list', '--json'], timeout);
+}
 async function listKimiModels(run, options, home = kimiHome()) {
     const cat = {
         provider: 'kimi',
@@ -6269,7 +6378,7 @@ async function listKimiModels(run, options, home = kimiHome()) {
         verified: true,
     };
     try {
-        const r = await run(kimiBinary(), ['provider', 'list', '--json'], options?.timeoutMs ?? DEFAULT_DISCOVERY_TIMEOUT_MS);
+        const r = await providerConfig(run, options?.timeoutMs);
         const models = r.error === undefined ? parseKimiModels(r.stdout) : undefined;
         if (models !== undefined && models.length > 0)
             cat.models = models;
@@ -6300,6 +6409,12 @@ const kimiProvider = {
     supportsEffort: false,
     defaultUnrestricted: 'always',
     harnessDefaults: () => kimiHarnessDefaults(),
+    async accountUsage() {
+        const { stdout, error } = await providerConfig(runCapture);
+        if (error)
+            throw new Error('Kimi account discovery failed');
+        return kimiUsage(tryParseObject(stdout) ?? {}, kimiHarnessDefaults().model, kimiHome());
+    },
     available: () => binaryAvailable(kimiBinary()),
     describeSandbox: sandboxPlan$1,
     listModels: (options) => listKimiModels(runCapture, options),

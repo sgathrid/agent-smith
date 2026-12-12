@@ -13,9 +13,10 @@ export interface AccountUsage {
   ordinaryUsageAllowed?: boolean;
   resetCreditsAvailable?: number;
   remainingCredits?: number;
+  balance?: { currency: 'USD' | 'CNY'; available: number; cash?: number; vouchers?: number };
   buckets?: Array<{
-    id?: string; model?: string; group?: string; billing?: 'subscription';
-    windows: Array<{ name?: string; usedPercent?: number; remainingFraction?: number; limited?: boolean; durationMinutes?: number; resetsAt?: string }>;
+    id?: string; name?: string; disabled?: boolean; model?: string; group?: string; billing?: 'subscription';
+    windows: Array<{ name?: string; usedPercent?: number; remainingFraction?: number; remainingAmount?: number; limited?: boolean; durationMinutes?: number; resetsAt?: string }>;
     limitReached?: string; spendControlReached?: boolean;
     credits?: { hasCredits?: boolean; unlimited?: boolean; balance?: string };
     individualLimit?: { unit: string; used?: string; limit?: string; resetsAt?: string };
@@ -146,15 +147,36 @@ export async function opencodeUsage(bin: string): Promise<AccountUsage> {
 }
 
 export async function agyUsage(bin: string): Promise<AccountUsage> {
-  const raw = await readJson(bin, ['usage', '--json']);
-  const summary = row(raw.quotaSummary ?? raw);
-  const grouped = rows(summary.groups).flatMap(g => rows(g.buckets).map((b): Row => ({ group: g.displayName, ...b })));
+  // A missing quota alone says nothing about plan or cost. Only use the CLI's
+  // sign-in category; never return the email, project ID or provider errors.
+  const [login, raw] = await Promise.all([
+    runCapture(bin, ['login', '--status'], DEFAULT_DISCOVERY_TIMEOUT_MS),
+    readJson(bin, ['usage', '--json']).catch((): Row => ({})),
+  ]);
+  const cloud = !login.error && login.stdout.includes('(Google Cloud / Enterprise');
+  const project = cloud && login.stdout.includes('Google Cloud / Enterprise, project:');
+  const summary = row(raw.quota ?? raw.quotaSummary ?? raw);
+  const credits = row(raw.credits ?? raw);
+  const plan = label(credits.plan_name ?? raw.plan_name);
+  const grouped = rows(summary.groups).flatMap(g => rows(g.buckets).map((b): Row => ({ group: g.name ?? g.displayName, ...b })));
   const buckets = [...rows(summary.buckets), ...grouped].flatMap(b => {
-    const remaining = amount(b.remainingFraction ?? b.remaining_fraction);
-    if (remaining === undefined || remaining > 1) return [];
-    return [{ id: label(b.bucketId ?? b.group_bucket_id ?? b.name), group: label(b.group), model: label(b.modelId ?? b.model_id),
-      windows: [{ name: label(b.window), remainingFraction: remaining, resetsAt: reset(b.resetTime ?? b.reset_time) }] }];
+    const fraction = amount(b.remainingFraction ?? b.remaining_fraction);
+    const remainingFraction = fraction !== undefined && fraction <= 1 ? fraction : undefined;
+    const remainingAmount = amount(b.remaining_amount);
+    if (remainingFraction === undefined && remainingAmount === undefined && b.disabled !== true) return [];
+    return [{
+      id: label(b.id ?? b.bucketId ?? b.group_bucket_id), name: label(b.name), disabled: flag(b.disabled),
+      group: label(b.group), model: label(b.modelId ?? b.model_id),
+      windows: [{ name: label(b.window), remainingFraction, remainingAmount, resetsAt: reset(b.resetTime ?? b.reset_time) }],
+    }];
   });
-  return { source: 'agy usage --json', scope: 'Antigravity', billing: 'unknown', buckets, remainingCredits: amount(raw.remaining_credits),
-    warning: buckets.length ? 'Quota does not establish how extra usage is billed.' : 'No recognized quota windows.' };
+  const billing = project ? 'usage-based' : cloud ? 'unknown'
+    : /^(Google AI (Plus|Pro|Ultra)|Google One)$/i.test(plan ?? '') ? 'subscription'
+    : /^(Free|Google AI Free)$/i.test(plan ?? '') ? 'free' : 'unknown';
+  return {
+    source: 'agy login --status + usage --json', scope: project ? 'Google Cloud project' : cloud ? 'Google Cloud / Enterprise' : 'Antigravity',
+    billing, plan, buckets, remainingCredits: amount(credits.remaining_credits),
+    warning: project ? 'Project usage may incur charges. No Cloud billing balance or spending cap is reported here.'
+      : buckets.length ? 'Quota does not establish how extra usage is billed.' : 'No recognized quota windows.',
+  };
 }

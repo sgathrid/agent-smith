@@ -113,11 +113,12 @@ Check current limits separately:
 
 > Which plans still have included usage? Check Codex and OpenCode. Don't start workers, use paid credits or redeem resets.
 
-`list_capabilities(include_usage: true)` asks installed CLIs for account data. Add `provider: "codex"` to limit that check to one provider. Readings are timestamped and cached for 30 seconds in this server only; use `refresh: true` after switching accounts. No background usage checks, credential-file access by Agent Smith, or model requests are needed for these readings.
+`list_capabilities(include_usage: true)` queries the accounts of installed providers. Add `provider: "codex"` to limit that check to one provider. Readings are timestamped and cached for 30 seconds in this server only; use `refresh: true` after switching accounts. No background usage checks or model requests. Codex, OpenCode and agy handle authentication in their CLIs. Kimi uses direct authenticated requests as described below.
 
 - **Codex:** distinguishes API-key access from ChatGPT plans. Check `ordinaryUsageAllowed` separately from each limit window, credit balance and spending cap. A **reset credit** is not spendable balance. A missing permission is unknown even if a reset time has passed.
 - **OpenCode:** Go windows apply only to Go. Workspace USD budgets, when available, are spending caps, not included allowances. Other model routes can bill separately.
-- **agy:** reads recognized quota windows from `agy usage --json`. Some accounts report no summary. Unknown billing or quota does not mean free or exhausted.
+- **agy:** checks `agy login --status` and `agy usage --json`. Consumer plans can report quota groups, reset times and credits. A Google Cloud project can incur charges without a consumer quota. No summary does not mean unlimited, free or exhausted.
+- **Kimi:** uses the default model's provider, or the sole configured provider. For Moonshot API routes, it uses the key from `kimi provider list --json` to read [USD](https://platform.moonshot.ai/docs/api/balance) or [CNY](https://platform.moonshot.cn/docs/api/balance) balances, including cash and vouchers. For managed Kimi Code it reads the unexpired access token from `credentials/kimi-code.json` under the Kimi home to check subscription windows, not the API wallet. These requests go only to the corresponding official endpoint, never follow redirects and never refresh tokens. Custom or ambiguous routes return unknown. A different model may bill differently.
 
 This is **advisory**, not a spending lock. It describes the CLI account at lookup time, not what a specific worker will cost. Agent Smith never redeems resets. Launching or continuing workers can still consume paid credits under the provider's settings. For a hard cap, use provider spending controls.
 
