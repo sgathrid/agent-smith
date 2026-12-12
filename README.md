@@ -101,6 +101,14 @@ Get a second opinion:
 
 When you attach checks such as `npm test`, Agent Smith runs them after the worker exits and records whether they pass. A finished process and accepted work are tracked separately.
 
+Compare past work before deciding who to use:
+
+> Compare reviews in this repo over the last week. Which models finished fastest, and which passed checks? Codex is off limits today. Just show me the tradeoffs; don't launch anything.
+
+Claude can request `list_jobs(response_format: "performance", mode: "review", since: "7d")`. It groups this repo's latest 100 finished turns (including follow-ups; `limit` up to 500) by provider, recorded model, effort and mode. Filters apply before the limit. `truncated` tells you when older turns were left out.
+
+Speed is the median for successful executions, including tool time. Output tokens per wall second **isn't generation speed**. Check verdicts cover only successful executions with a verdict. Token totals count reporting turns, including failures, and providers count differently. Samples may cover different tasks. Past throttling and credit errors don't tell you today's allowance, cost or reset time. The report doesn't route work or enforce provider exclusions.
+
 ## Configuration
 
 ### Agent Smith

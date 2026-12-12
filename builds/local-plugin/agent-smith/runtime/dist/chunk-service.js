@@ -1,4 +1,4 @@
-import {y as readManifest,g as jobFile,F as FILES,z as ownerAlive,r as readPipeline,l as cancelPipeline,A as AgentSmithReader,B as normalize,C as errMessage,P as PROVIDERS,q as findProvider,E as probeAvailability,G as writeJsonAtomic,H as writeAtomic,e as jobDir,I as SCHEMA_VERSION,J as validOwnerPid,x as isTerminalForgeStatus,K as reportFor,L as cwdFacts,N as normalizeDenials,O as deriveOrphan,Q as deriveStatus,R as failureFields,T as REASONS,k as readAcceptance,U as writeAcceptance,V as createMarker,W as withoutAnswer,X as WORKERS_DIR,Y as jobsDir,Z as parseWorkerIndex,p as providerNames,_ as getProvider,M as MODES,a as MODE_PRESETS,D as DEFAULT_TIMEOUT_MS$1,$ as normalizeContinuationKind,i as isTerminalStatus,j as jobSummary,a0 as reasonFromText,a1 as fileSig,a2 as JobWriter,w as isMode,a3 as effectiveUnrestricted,a4 as newJobId,a5 as newWorkerId,a6 as markAcceptancePending,a7 as humanDuration,a8 as pipeEvents,a9 as checksAbortRequested,aa as verdictBlock,ab as runAcceptance,ac as senderOf,ad as taskTitle,ae as markAcceptanceSuperseded,af as pickHead,o as isWorkerIdle,ag as compareTurnPriority,ah as computeStaleReads,ai as SMITH_PAYLOAD,aj as isForgeStatus}from'./chunk-normalize.js';import {existsSync,readFileSync,mkdirSync,appendFileSync,openSync,writeSync,closeSync,unlinkSync,statSync,renameSync,linkSync,readdirSync,realpathSync,lstatSync,copyFileSync}from'node:fs';import {fork}from'node:child_process';import {fileURLToPath}from'node:url';import {setTimeout as setTimeout$1}from'node:timers/promises';import path from'node:path';import {createHash}from'node:crypto';const LAUNCH_ACK_MS = 15_000;
+import {y as readManifest,g as jobFile,F as FILES,z as ownerAlive,r as readPipeline,l as cancelPipeline,A as AgentSmithReader,B as normalize,C as errMessage,P as PROVIDERS,q as findProvider,E as probeAvailability,G as writeJsonAtomic,H as writeAtomic,e as jobDir,I as SCHEMA_VERSION,J as validOwnerPid,x as isTerminalForgeStatus,K as reportFor,L as cwdFacts,N as normalizeDenials,O as deriveOrphan,Q as deriveStatus,T as failureFields,R as REASONS,k as readAcceptance,U as writeAcceptance,V as createMarker,W as withoutAnswer,X as WORKERS_DIR,Y as jobsDir,Z as parseWorkerIndex,p as providerNames,_ as getProvider,M as MODES,a as MODE_PRESETS,D as DEFAULT_TIMEOUT_MS$1,$ as normalizeContinuationKind,i as isTerminalStatus,j as jobSummary,a0 as reasonFromText,a1 as fileSig,a2 as JobWriter,w as isMode,a3 as effectiveUnrestricted,a4 as newJobId,a5 as newWorkerId,a6 as markAcceptancePending,a7 as humanDuration,a8 as pipeEvents,a9 as checksAbortRequested,aa as verdictBlock,ab as runAcceptance,ac as senderOf,ad as taskTitle,ae as markAcceptanceSuperseded,af as pickHead,o as isWorkerIdle,ag as compareTurnPriority,ah as computeStaleReads,ai as SMITH_PAYLOAD,aj as isForgeStatus}from'./chunk-normalize.js';import {existsSync,readFileSync,mkdirSync,appendFileSync,openSync,writeSync,closeSync,unlinkSync,statSync,renameSync,linkSync,readdirSync,realpathSync,lstatSync,copyFileSync}from'node:fs';import {fork}from'node:child_process';import {fileURLToPath}from'node:url';import {setTimeout as setTimeout$1}from'node:timers/promises';import path from'node:path';import {createHash}from'node:crypto';const LAUNCH_ACK_MS = 15_000;
 async function launch(url, payload, onPrepared) {
     const child = fork(fileURLToPath(url), [], {
         detached: true, stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
@@ -1295,6 +1295,9 @@ function toSummary(observed) {
         resumable: typeof raw['conversation'] === 'string' && raw['conversation'] !== '',
         mode: observed.mode,
         model: observed.model,
+        ...(typeof raw['modelResolved'] === 'string' || raw['modelResolved'] === null ? { modelResolved: raw['modelResolved'] } : {}),
+        effort: typeof raw['effort'] === 'string' ? raw['effort'] : null,
+        usage: typeof raw['usage'] === 'object' && raw['usage'] !== null ? raw['usage'] : null,
         task,
         toolCalls,
         currentActivity,
@@ -3207,7 +3210,9 @@ class ForgeService {
             rows = pool;
         }
         const touched = (j) => Date.parse(j.finishedAt ?? j.updatedAt ?? j.startedAt ?? '');
-        const filtered = rows.filter((j) => (filter.status === undefined || j.status === filter.status) &&
+        const filtered = rows.filter((j) => (!filter.finishedOnly || j.status === 'succeeded' || j.status === 'failed' || j.status === 'canceled') &&
+            (filter.mode === undefined || j.mode === filter.mode) &&
+            (filter.status === undefined || j.status === filter.status) &&
             (filter.sinceMs === undefined || touched(j) >= filter.sinceMs));
         filtered.sort((a, b) => {
             const rank = (s) => (s === 'running' ? 0 : 1);
@@ -3251,15 +3256,12 @@ class ForgeService {
             unrestricted: raw['unrestricted'] === true,
             pipeline: typeof raw['pipeline'] === 'string' ? raw['pipeline'] : null,
             stage: typeof raw['stage'] === 'string' ? raw['stage'] : null,
-            usage: typeof raw['usage'] === 'object' && raw['usage'] !== null ? raw['usage'] : null,
             conversation: typeof raw['conversation'] === 'string' ? raw['conversation'] : null,
-            effort: typeof raw['effort'] === 'string' ? raw['effort'] : null,
             cwd: manifest?.cwd ?? null,
             ...(manifest === null
                 ? {}
                 : {
                     ...(manifest.modelRequested === undefined ? {} : { modelRequested: manifest.modelRequested }),
-                    ...(manifest.modelResolved === undefined ? {} : { modelResolved: manifest.modelResolved }),
                     ...(manifest.modelSource === undefined ? {} : { modelSource: manifest.modelSource }),
                     ...(manifest.preambleApplied === undefined ? {} : { preambleApplied: manifest.preambleApplied }),
                     ...(manifest.sandbox === undefined ? {} : { sandbox: manifest.sandbox }),

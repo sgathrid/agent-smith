@@ -67,6 +67,11 @@ setTimeout(()=>{console.log(JSON.stringify({type:'item.completed',item:{id:'answ
     const followup = await until(async () => data(await client.callTool({ name: 'status', arguments: { id: 'Ada', response_format: 'detailed' } })), r => r.jobId !== ack.jobId && r.status !== 'running');
     assert.equal(followup.workerId, detail.workerId); assert.equal(followup.name, 'Ada'); assert.equal(followup.turn, 2); assert.match(followup.report, /follow-up/);
     assert.equal(data(await client.callTool({ name: 'status', arguments: { id: ack.jobId } })).jobId, ack.jobId);
+    const history = data(await client.callTool({ name: 'list_jobs', arguments: { response_format: 'performance', mode: 'review' } }));
+    assert.equal(history.sampledTurns, 2, 'count both turns, not only the latest worker head');
+    assert.equal(history.performance[0].model, 'fixture-model');
+    assert.deepEqual(history.performance[0].outputTokens, { total: 6, samples: 2 });
+    assert.doesNotMatch(JSON.stringify(history), /Ada|Worker findings|PRIVATE THINKING/);
     const argv = JSON.parse(readFileSync(path.join(repo, '.agent-smith', 'jobs', followup.jobId, 'argv.json'), 'utf8')).argv;
     assert.deepEqual(argv.slice(0, 3), ['exec', 'resume', 'fixture-thread']);
     for (const exitCode of [0, 7]) {

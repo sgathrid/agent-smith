@@ -726,7 +726,7 @@ test('tool failures are isError results that say what to do next', async () => {
   await fail('pipeline_status', {}, /runId is required/);
   await fail('spawn_job', { mode: '', prompt: 'x' }, /mode must be one of implement, review, moderate, verify \(got ""\)\./);
   await fail('spawn_job', { mode: 'review', effort: 123, prompt: 'x' }, /effort must be one of .* \(got 123\)\./);
-  await fail('list_jobs', { response_format: 'xml' }, /response_format must be one of concise, detailed \(got "xml"\)\./);
+  await fail('list_jobs', { response_format: 'xml' }, /response_format must be one of concise, detailed, performance \(got "xml"\)\./);
   await fail('status', { id: 'j', bogus: 1 }, /Unknown field bogus; valid fields: id, wait_ms, include_diff, response_format/);
   await fail('nope', {}, /Unknown tool nope; available: list_capabilities/);
 

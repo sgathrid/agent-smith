@@ -13,6 +13,8 @@ export interface ListFilter {
   readonly sinceMs?: number | undefined;
   readonly ids?: ReadonlySet<string> | undefined;
   readonly groupByWorker?: boolean | undefined;
+  readonly finishedOnly?: boolean;
+  readonly mode?: string;
 }
 
 export interface JobSummary {
@@ -27,6 +29,9 @@ export interface JobSummary {
   readonly provider: string | null;
   readonly mode: string | null;
   readonly model: string | null;
+  readonly modelResolved?: string | null;
+  readonly effort?: string | null;
+  readonly usage?: Readonly<Record<string, number>> | null;
   readonly task: string | null;
   readonly toolCalls: number | null;
   readonly currentActivity: ForgeActivity | null;
@@ -68,7 +73,6 @@ export interface JobDetail extends JobSummary {
   readonly effort: string | null;
   readonly cwd: string | null;
   readonly modelRequested?: string | null;
-  readonly modelResolved?: string | null;
   readonly modelSource?: 'requested' | 'harness-config' | 'reported' | 'unknown';
   readonly preambleApplied?: boolean;
   readonly sandbox?: string;
@@ -90,7 +94,7 @@ export function failedReason(d: { readonly status: string; readonly reason?: str
   return stored ? stored : reasonFromText(d.error);
 }
 
-export function toSummary(observed: ObservedJob): JobSummary {
+export function toSummary(observed: ObservedJob): JobSummary & Pick<JobDetail, 'effort' | 'usage'> {
   const raw = observed.raw;
   const toolCalls = typeof raw['tool_calls'] === 'number' ? raw['tool_calls'] : null;
   const task = typeof raw['task'] === 'string' && raw['task'] !== '' ? raw['task'] : null;
@@ -128,6 +132,9 @@ export function toSummary(observed: ObservedJob): JobSummary {
     resumable: typeof raw['conversation'] === 'string' && raw['conversation'] !== '',
     mode: observed.mode,
     model: observed.model,
+    ...(typeof raw['modelResolved'] === 'string' || raw['modelResolved'] === null ? { modelResolved: raw['modelResolved'] } : {}),
+    effort: typeof raw['effort'] === 'string' ? raw['effort'] : null,
+    usage: typeof raw['usage'] === 'object' && raw['usage'] !== null ? (raw['usage'] as Record<string, number>) : null,
     task,
     toolCalls,
     currentActivity,

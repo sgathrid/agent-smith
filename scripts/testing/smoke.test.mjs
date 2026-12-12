@@ -40,3 +40,9 @@ test('live server env removes only fixture binary overrides', () => {
   assert.equal(env.AGENT_SMITH_AGY_BIN, undefined);
   assert.equal(env.AGENT_SMITH_CLAUDE_BIN, '/opt/claude', 'caller-installed provider path should be retained');
 });
+
+test('delegation evaluation evidence matches its rubrics in the shipped plugin without live calls', () => {
+  const run = spawnSync(process.execPath, ['scripts/eval-delegation.mjs'], { cwd: repo, encoding: 'utf8', timeout: scaled(30_000) });
+  assert.equal(run.status, 0, run.error?.message ?? run.stderr);
+  assert.match(run.stdout, /no model calls/);
+});

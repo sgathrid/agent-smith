@@ -157,6 +157,7 @@ export class AgentSmithReader implements JobStateReader {
       summarySource: progress?.summarySource ?? manifest?.summarySource ?? null,
       [SMITH_PAYLOAD.mode]: manifest?.mode ?? null,
       [SMITH_PAYLOAD.model]: manifest?.model ?? null,
+      ...(manifest?.modelResolved === undefined ? {} : { modelResolved: manifest.modelResolved }),
       [SMITH_PAYLOAD.effort]: manifest?.effort ?? null,
       [SMITH_PAYLOAD.status]: orphan?.status ?? manifest?.status ?? null,
       [SMITH_PAYLOAD.task]: manifest?.task ?? null,

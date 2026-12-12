@@ -1811,6 +1811,8 @@ export class ForgeService {
 
     const touched = (j: JobSummary): number => Date.parse(j.finishedAt ?? j.updatedAt ?? j.startedAt ?? '');
     const filtered = rows.filter((j) =>
+      (!filter.finishedOnly || j.status === 'succeeded' || j.status === 'failed' || j.status === 'canceled') &&
+      (filter.mode === undefined || j.mode === filter.mode) &&
       (filter.status === undefined || j.status === filter.status) &&
       (filter.sinceMs === undefined || touched(j) >= filter.sinceMs));
     filtered.sort((a, b) => {
@@ -1859,15 +1861,12 @@ export class ForgeService {
       unrestricted: raw['unrestricted'] === true,
       pipeline: typeof raw['pipeline'] === 'string' ? raw['pipeline'] : null,
       stage: typeof raw['stage'] === 'string' ? raw['stage'] : null,
-      usage: typeof raw['usage'] === 'object' && raw['usage'] !== null ? (raw['usage'] as Record<string, number>) : null,
       conversation: typeof raw['conversation'] === 'string' ? raw['conversation'] : null,
-      effort: typeof raw['effort'] === 'string' ? raw['effort'] : null,
       cwd: manifest?.cwd ?? null,
       ...(manifest === null
         ? {}
         : {
             ...(manifest.modelRequested === undefined ? {} : { modelRequested: manifest.modelRequested }),
-            ...(manifest.modelResolved === undefined ? {} : { modelResolved: manifest.modelResolved }),
             ...(manifest.modelSource === undefined ? {} : { modelSource: manifest.modelSource }),
             ...(manifest.preambleApplied === undefined ? {} : { preambleApplied: manifest.preambleApplied }),
             ...(manifest.sandbox === undefined ? {} : { sandbox: manifest.sandbox }),
