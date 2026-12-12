@@ -173,7 +173,9 @@ export class AgentSmithReader implements JobStateReader {
       [SMITH_PAYLOAD.error]: orphan?.reason ?? manifest?.error ?? null,
       reason: orphan?.reason ?? manifest?.reason ?? null,
       [SMITH_PAYLOAD.deniedActions]: normalizeDenials(manifest?.deniedActions),
-      [SMITH_PAYLOAD.usage]: manifest?.usage ?? null,
+      // Old agy follow-ups included previous turns. Keep the job, not its ambiguous counters.
+      [SMITH_PAYLOAD.usage]: manifest?.provider === 'agy' && turn > 1 && manifest.usageScope !== 'turn'
+        ? null : manifest?.usage ?? null,
       ...(Array.isArray(manifest?.changedFiles) && manifest.changedFilesTruncated !== true
         ? { changed_files: manifest.changedFiles } : {}),
       [SMITH_PAYLOAD.toolCalls]: progress?.toolCalls ?? manifest?.toolCalls ?? null,

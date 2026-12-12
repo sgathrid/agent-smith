@@ -313,3 +313,51 @@ else {
     await client.close(); rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('agy follow-ups report per-turn tokens, not the conversation total, in status and performance', async t => {
+  const repo = mkdtempSync(path.join(os.tmpdir(), 'smith-agy-usage-'));
+  t.after(() => rmSync(repo, { recursive: true, force: true }));
+  const fake = path.join(repo, 'agy.cjs');
+  writeFileSync(fake, `#!${process.execPath}
+if (process.argv[2] === 'models') process.exit(0);
+const resume = process.argv.includes('--conversation');
+const missing = process.argv.some(a => a.includes('no steps'));
+const emit = x => console.log(JSON.stringify(x));
+emit({event:'init',conversation_id:'billing-test',init:{model:'sample'}});
+if (resume && !missing) for (const [step_index, output_tokens] of [[5, 3], [5, 3], [6, 4]]) {
+  emit({event:'step_update',step_update:{step_index,state:'DONE',step_type:'agent_response',usage:{output_tokens}}});
+}
+emit({event:'result',result:{status:'SUCCESS',response:'done',usage:{input_tokens:68330,output_tokens:resume ? 2149 : 2142}}});
+`, { mode: 0o755 });
+  const client = new Client({ name: 'agy-usage', version: '1' });
+  const env: Record<string, string> = { AGENT_SMITH_NO_CATALOG_WARMUP: '1', AGENT_SMITH_AGY_BIN: fake };
+  for (const p of ['CODEX', 'OPENCODE', 'KIMI', 'CLAUDE']) env[`AGENT_SMITH_${p}_BIN`] = path.join(repo, 'disabled');
+  try {
+    await client.connect(new StdioClientTransport({ command: process.execPath, args: [server, repo], env, stderr: 'pipe' }));
+    const call = async (name: string, args: Record<string, unknown>) => {
+      const r = await client.callTool({ name, arguments: args });
+      assert.ok(!r.isError, JSON.stringify(r.content));
+      return data(r);
+    };
+    const status = (id: string) => call('status', { id, response_format: 'detailed', wait_ms: 20_000 });
+    const first = await call('spawn_job', { provider: 'agy', name: 'Ada', mode: 'review', prompt: 'review' });
+    assert.equal((await status(first.jobId)).usage.outputTokens, 2142);
+    const next = await call('follow_up', { worker: 'Ada', prompt: 'short reply' });
+    assert.deepEqual((await status(next.jobId)).usage, { outputTokens: 7 });
+    const last = await call('follow_up', { worker: 'Ada', prompt: 'no steps' });
+    assert.equal((await status(last.jobId)).usage, null);
+    const { performance } = await call('list_jobs', { response_format: 'performance' });
+    assert.equal(performance[0].turns, 3);
+    assert.deepEqual(performance[0].outputTokens, { total: 2149, samples: 2 });
+    assert.equal(performance[0].rateSamples, 2);
+
+    // Old manifests saved the conversation total on each resume.
+    const file = path.join(repo, '.agent-smith', 'jobs', next.jobId, 'job.json');
+    const old = JSON.parse(readFileSync(file, 'utf8'));
+    delete old.usageScope;
+    writeFileSync(file, JSON.stringify({ ...old, usage: { outputTokens: 2149 } }));
+    const history = await call('list_jobs', { response_format: 'performance' });
+    assert.equal(history.performance[0].turns, 3);
+    assert.deepEqual(history.performance[0].outputTokens, { total: 2142, samples: 1 });
+  } finally { await client.close(); }
+});

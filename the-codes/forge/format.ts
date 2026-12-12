@@ -153,6 +153,8 @@ export interface ForgeManifest {
   readonly reason?: string | null;
   readonly deniedActions: readonly ForgeDenial[];
   readonly usage: Readonly<Record<string, number>> | null;
+  /** Older agy resumes stored a conversation total instead. */
+  readonly usageScope?: 'turn';
   readonly toolCalls: number;
   readonly toolErrors?: number;
   readonly failedEarly?: boolean;

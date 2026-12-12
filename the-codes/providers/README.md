@@ -98,6 +98,10 @@ ACTIVE and DONE arrive as separate records for the same `step_index`, and only
 ACTIVE carries `tool_info.parameters` — the adapter remembers per-step state so
 the DONE record is not useless on its own.
 
+On `--conversation`, `result.usage` is cumulative (verified on agy 1.5.29).
+Resumed jobs count this invocation's terminal step counters once per step index.
+No step counters means unknown usage, not a zero or the conversation total.
+
 ### agy team observation — `agy-team.ts`
 
 An agy worker can start its own sub-agents (a `/swarm` team, or `invoke_subagent` helpers).

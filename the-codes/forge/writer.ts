@@ -180,6 +180,7 @@ export class JobWriter {
       error: null,
       deniedActions: [],
       usage: null,
+      ...(input.provider === 'agy' && turn > 1 ? { usageScope: 'turn' as const } : {}),
       toolCalls: 0,
       pipeline: input.pipeline,
       stage: input.stage,

@@ -80,6 +80,7 @@
  */
 
 import {
+  addUsage,
   binaryAvailable,
   earlyVerdict,
   ErrorRecovery,
@@ -295,28 +296,6 @@ function toTokenUsage(usage: Record<string, unknown> | undefined): TokenUsage | 
   if (cacheWrite !== undefined) out.cacheWriteTokens = cacheWrite;
   if (total !== undefined) out.totalTokens = total;
   return Object.keys(out).length > 0 ? out : undefined;
-}
-
-/**
- * `step_finish` reports ONE step's counters; a job has many steps. Sum them so
- * the caller sees the job's usage rather than only the last step's.
- */
-function addUsage(previous: TokenUsage | undefined, next: TokenUsage): TokenUsage {
-  if (previous === undefined) return { ...next };
-  const out: TokenUsage = { ...previous };
-  const add = (key: keyof TokenUsage): void => {
-    const a = previous[key];
-    const b = next[key];
-    if (a === undefined && b === undefined) return;
-    out[key] = (a ?? 0) + (b ?? 0);
-  };
-  add('inputTokens');
-  add('outputTokens');
-  add('thinkingTokens');
-  add('cacheReadTokens');
-  add('cacheWriteTokens');
-  add('totalTokens');
-  return out;
 }
 
 /** Terminal-state words we might see on a tool part. */

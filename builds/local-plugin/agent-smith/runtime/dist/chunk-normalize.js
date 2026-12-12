@@ -1918,7 +1918,27 @@ function recoveredErrorText(label, message, at) {
     const detail = flat.length > 140 ? `${flat.slice(0, 139)}…` : flat;
     const clock = /^\d{4}-\d\d-\d\dT(\d\d:\d\d)/.exec(at)?.[1];
     return `recovered from ${label}${clock === undefined ? '' : ` at ${clock} UTC`}${detail === '' ? '' : `: ${detail}`}`;
-}const pathProbeCache = new Map();
+}/** Sum per-step counters without inventing zeros for unreported fields. */
+function addUsage(previous, next) {
+    if (previous === undefined)
+        return { ...next };
+    const out = { ...previous };
+    const add = (key) => {
+        const a = previous[key];
+        const b = next[key];
+        if (a === undefined && b === undefined)
+            return;
+        out[key] = (a ?? 0) + (b ?? 0);
+    };
+    add('inputTokens');
+    add('outputTokens');
+    add('thinkingTokens');
+    add('cacheReadTokens');
+    add('cacheWriteTokens');
+    add('totalTokens');
+    return out;
+}
+const pathProbeCache = new Map();
 async function probeExecutable(target) {
     try {
         await access(target, constants.X_OK);
@@ -4207,6 +4227,7 @@ function recoveredNotice(final, resultEvent) {
 }
 function createAgyTranslator(maxChars) {
     const steps = new Map();
+    const stepUsage = new Map();
     const answer = createAnswer('agy');
     const denials = [];
     let sawErrorStep = false;
@@ -4247,8 +4268,11 @@ function createAgyTranslator(maxChars) {
             if (state === 'DONE' && stepType !== 'error_message')
                 progressedAfterError = true;
             const usage = toTokenUsage$4(su.usage);
-            if (usage !== undefined)
+            if (usage !== undefined) {
+                if (su.step_index !== undefined && state !== 'ACTIVE')
+                    stepUsage.set(stepIndex, usage);
                 out.push({ kind: 'usage', at, usage });
+            }
             // --- agent prose / thinking --------------------------------------------
             if (stepType === 'agent_response') {
                 const delta = su.text_delta;
@@ -4360,6 +4384,7 @@ function createAgyTranslator(maxChars) {
         onEvent,
         answer,
         denials,
+        stepUsage,
         stepsWereTools: () => [...steps.values()].some((m) => m.tool !== undefined),
         errorIsStale,
     };
@@ -4374,7 +4399,12 @@ function buildResult$4(args) {
     args.answer.providerFinal(resultEvent?.response, 'run-prose');
     const response = args.answer.value();
     const reportedStatus = resultEvent?.status;
-    const usage = toTokenUsage$4(resultEvent?.usage);
+    // On --conversation, result.usage includes every previous turn. Only
+    // the current invocation's step counters belong to this job. No steps = unknown.
+    let usage = args.resumedSteps ? undefined : toTokenUsage$4(resultEvent?.usage);
+    if (args.resumedSteps)
+        for (const step of args.resumedSteps.values())
+            usage = addUsage(usage, step);
     // Normalize agy's denied_actions into our shape. Present-but-empty is the
     // same as absent, so we only set the field when it actually means something.
     // Two SOURCES are merged: the per-tool TOOL_ERROR denials we saw during the
@@ -4597,6 +4627,7 @@ function spawnAgy(spec, deps = { createReader: createAgyTeamReader, pollMs: AGY_
         buildResult: (ctx) => buildResult$4({
             ...ctx,
             resultEvent,
+            resumedSteps: spec.conversation ? translator.stepUsage : undefined,
             denials: translator.denials,
             sawAnyToolCall: translator.stepsWereTools(),
             errorIsStale: translator.errorIsStale(),
@@ -6711,29 +6742,6 @@ function toTokenUsage(usage) {
         out.totalTokens = total;
     return Object.keys(out).length > 0 ? out : undefined;
 }
-/**
- * `step_finish` reports ONE step's counters; a job has many steps. Sum them so
- * the caller sees the job's usage rather than only the last step's.
- */
-function addUsage(previous, next) {
-    if (previous === undefined)
-        return { ...next };
-    const out = { ...previous };
-    const add = (key) => {
-        const a = previous[key];
-        const b = next[key];
-        if (a === undefined && b === undefined)
-            return;
-        out[key] = (a ?? 0) + (b ?? 0);
-    };
-    add('inputTokens');
-    add('outputTokens');
-    add('thinkingTokens');
-    add('cacheReadTokens');
-    add('cacheWriteTokens');
-    add('totalTokens');
-    return out;
-}
 /** Terminal-state words we might see on a tool part. */
 const DONE_WORDS = new Set(['completed', 'complete', 'done', 'success', 'succeeded', 'finished']);
 const ERROR_WORDS = new Set(['error', 'failed', 'failure', 'cancelled', 'canceled', 'aborted']);
@@ -7550,6 +7558,7 @@ class JobWriter {
             error: null,
             deniedActions: [],
             usage: null,
+            ...(input.provider === 'agy' && turn > 1 ? { usageScope: 'turn' } : {}),
             toolCalls: 0,
             pipeline: input.pipeline,
             stage: input.stage,
@@ -10227,7 +10236,9 @@ class AgentSmithReader {
             [SMITH_PAYLOAD.error]: orphan?.reason ?? manifest?.error ?? null,
             reason: orphan?.reason ?? manifest?.reason ?? null,
             [SMITH_PAYLOAD.deniedActions]: normalizeDenials(manifest?.deniedActions),
-            [SMITH_PAYLOAD.usage]: manifest?.usage ?? null,
+            // Old agy follow-ups included previous turns. Keep the job, not its ambiguous counters.
+            [SMITH_PAYLOAD.usage]: manifest?.provider === 'agy' && turn > 1 && manifest.usageScope !== 'turn'
+                ? null : manifest?.usage ?? null,
             ...(Array.isArray(manifest?.changedFiles) && manifest.changedFilesTruncated !== true
                 ? { changed_files: manifest.changedFiles } : {}),
             [SMITH_PAYLOAD.toolCalls]: progress?.toolCalls ?? manifest?.toolCalls ?? null,

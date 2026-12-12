@@ -116,6 +116,21 @@ test('Moonshot uses only the official regional wallet and keeps signed cash sepa
   }
 });
 
+test('Moonshot distinguishes an exhausted balance from an unavailable balance on HTTP 401', async () => {
+  const config = { providers: { moonshot: { apiKey: 'token', baseUrl: 'https://api.moonshot.ai/v1' } } };
+  const exhausted = await kimiUsage(config, undefined, '', async () =>
+    Response.json({ data: { available_balance: 0, cash_balance: 0, voucher_balance: 0 } }));
+  assert.deepEqual(exhausted.balance, { currency: 'USD', available: 0, cash: 0, vouchers: 0 });
+  assert.match(exhausted.warning ?? '', /no available/i);
+
+  const unauthorized = await kimiUsage(config, undefined, '', async () =>
+    Response.json({ error: 'LEAKED_BODY_MARKER' }, { status: 401 }));
+  assert.equal(unauthorized.billing, 'api');
+  assert.equal(unauthorized.balance, undefined);
+  assert.match(unauthorized.warning ?? '', /unavailable/i);
+  assert.doesNotMatch(JSON.stringify(unauthorized), /LEAKED_BODY_MARKER/);
+});
+
 test('Kimi Code uses the default model’s managed sign-in; ratios override legacy limits without mixing in API funds', async t => {
   const home = mkdtempSync(path.join(tmpdir(), 'smith-kimi-'));
   t.after(() => rmSync(home, { recursive: true, force: true }));
