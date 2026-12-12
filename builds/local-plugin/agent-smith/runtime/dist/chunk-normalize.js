@@ -9245,7 +9245,7 @@ function createForgeRunner(deps) {
             mode: stage.role ?? stage.name,
             name: stage.agentName ?? ctx.continues?.agentName,
             workerId: stage.workerId ?? (ctx.continues === undefined ? `${runId}:${stage.name}` : ctx.continues.workerId ?? `${runId}:${ctx.continues.stage}`),
-            task: stage.title ?? stage.prompt,
+            task: stage.title ?? stage.prompt ?? stage.originalTask,
             prompt: buildStagePrompt({
                 stage,
                 workDir: ctx.workDir,

@@ -497,7 +497,7 @@ function registerBand(on: Parameters<Register>[0]): void {
             return { deny: `${id} will be announced when it finishes. Call pipeline_status without wait_ms to check it now.` };
           }
         }
-      } else if (typeof e.id === 'string' && refusesStatusWait(owned, await read($, bandJobs), e.id)) {
+      } else if (String(e.tool).endsWith('__status') && typeof e.id === 'string' && refusesStatusWait(owned, await read($, bandJobs), e.id)) {
         return { deny: `${e.id} will be announced when it finishes. Call status without wait_ms to check it now.` };
       }
     }
