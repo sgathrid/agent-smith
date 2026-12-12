@@ -112,7 +112,7 @@ Common environment variables:
 | Variable | Effect |
 |---|---|
 | `AGENT_SMITH_ALLOW_CLAUDE=1` | Allow the `claude` provider and Claude models served by other providers |
-| `AGENT_SMITH_CONFIRM_UNRESTRICTED=1` | Prompt for confirmation before running `codex`, `claude`, or `opencode` with `unrestricted: true` |
+| `AGENT_SMITH_CONFIRM_UNRESTRICTED=1` | Require confirmation for explicit `unrestricted: true` on `codex`, `claude`, or `opencode`; no launch if the client cannot ask |
 | `AGENT_SMITH_<PROVIDER>_BIN` | Override binary path (`AGY`, `CODEX`, `OPENCODE`, `KIMI`, or `CLAUDE`) |
 | `AGENT_SMITH_CODEX_SANDBOX` | Force Codex sandbox (`read-only`, `workspace-write`, or `danger-full-access`) |
 | `NO_COLOR=1` | Disable color in the live band and `/forge` (glyphs remain) |

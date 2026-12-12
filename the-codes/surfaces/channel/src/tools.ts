@@ -17,12 +17,12 @@ import { failedReason } from '../../../forge/summary.ts';
 import { launchPipeline } from '../../../forge/supervisor.ts';
 import { FILES, jobDir, jobFile } from '../../../forge/format.ts';
 import { waitForChange } from '../../../forge/watch.ts';
-import { startPipeline, readPipeline, cancelPipeline, missingPipelineError } from '../../../forge/execute.ts';
+import { startPipeline, readPipeline, pipelineRecordPath, cancelPipeline, missingPipelineError } from '../../../forge/execute.ts';
 import { readAcceptance } from '../../../forge/checks.ts';
 import { isTerminalStatus, isWorkerIdle } from '../../mod/hooks/turns.ts';
 import { validateSpec } from '../../../pipeline/pipeline.ts';
 import { EFFORTS, validateEnv, type Stage } from '../../../pipeline/types.ts';
-import { MODES, MODE_PRESETS, isMode as isModeName } from '../../../forge/modes.ts';
+import { MODES, MODE_PRESETS, stageMode, isMode as isModeName } from '../../../forge/modes.ts';
 import { requireProvider, validateModelAndEffort } from '../../../forge/spawn-request.ts';
 import { assertClaudeAllowed, visibleAliases } from '../../../providers/claude-gate.ts';
 import { getCatalogs, probeProviders } from '../../../providers/catalog.ts';
@@ -45,7 +45,7 @@ const WATCH_RECHECK_MS = 5_000;
 /** Long enough for a person to read the prompt and answer; the SDK default (60 s) is not. */
 const CONFIRM_TIMEOUT_MS = 10 * 60_000;
 export const DECLINED_UNRESTRICTED = 'The user declined unrestricted access; rerun without unrestricted, or ask the user.';
-export const UNCONFIRMED_UNRESTRICTED = 'unrestricted not confirmed: this client cannot prompt the user.';
+export const UNCONFIRMED_UNRESTRICTED = 'Unrestricted access not confirmed: this client cannot prompt the user. Rerun without unrestricted.';
 interface EscalatingLaunch {
   unrestricted?: boolean | undefined;
   provider: string;
@@ -67,21 +67,21 @@ async function confirmUnrestricted(
   ctx: HandlerContext,
   launches: readonly EscalatingLaunch[],
   kind: 'worker' | 'pipeline stage' = 'worker',
-): Promise<{ refused?: ToolOutcome; warning?: string }> {
+): Promise<void> {
   const escalating = launches.filter(isEscalatingLaunch);
-  if (escalating.length === 0 || process.env['AGENT_SMITH_CONFIRM_UNRESTRICTED'] !== '1') return {};
-  if (ctx.unrestrictedGate) return ctx.unrestrictedGate;
-  if (!ctx.server?.getClientCapabilities()?.elicitation?.form) return { warning: UNCONFIRMED_UNRESTRICTED };
+  if (escalating.length === 0 || process.env['AGENT_SMITH_CONFIRM_UNRESTRICTED'] !== '1' || ctx.batchConfirmed) return;
+  if (!ctx.server?.getClientCapabilities()?.elicitation?.form) throw new Error(UNCONFIRMED_UNRESTRICTED);
   const target = escalating.length === 1
     ? escalating[0]!.who
     : `${escalating.length} ${kind}s (${escalating.map(e => e.label ?? e.who).join(', ')})`;
   const cwds = [...new Set(escalating.map(e => e.cwd))].join(', ');
+  let answer;
   try {
-    const answer = await ctx.server.elicitInput({ mode: 'form', message: `Allow ${target} to run without approval prompts in ${cwds}? It will be able to run any command.`, requestedSchema: { type: 'object', properties: {} } }, { timeout: CONFIRM_TIMEOUT_MS });
-    return answer.action === 'accept' ? {} : { refused: failure(DECLINED_UNRESTRICTED) };
+    answer = await ctx.server.elicitInput({ mode: 'form', message: `Allow ${target} to run without approval prompts in ${cwds}? It will be able to run any command.`, requestedSchema: { type: 'object', properties: {} } }, { timeout: CONFIRM_TIMEOUT_MS });
   } catch (err) {
-    return { refused: failure(`Could not confirm unrestricted access with the user (${err instanceof Error ? err.message : String(err)}); rerun without unrestricted, or ask the user.`) };
+    throw new Error(`Could not confirm unrestricted access with the user (${err instanceof Error ? err.message : String(err)}); rerun without unrestricted, or ask the user.`);
   }
+  if (answer.action !== 'accept') throw new Error(DECLINED_UNRESTRICTED);
 }
 
 export type ToolOutcome = CallToolResult;
@@ -90,7 +90,7 @@ export interface HandlerContext {
   readonly onJobPrepared?: (jobId: string) => void;
   readonly server?: Pick<Server, 'getClientCapabilities' | 'elicitInput'>;
   readonly cancelSettleMs?: number;
-  readonly unrestrictedGate?: { warning?: string };
+  readonly batchConfirmed?: boolean;
 }
 export function json(value: unknown): ToolOutcome { return { content: [{ type: 'text', text: JSON.stringify(value, null, 2) }] }; }
 export function structured(value: unknown, { compact = false }: { compact?: boolean } = {}): ToolOutcome {
@@ -98,7 +98,6 @@ export function structured(value: unknown, { compact = false }: { compact?: bool
   const sc = Array.isArray(value) ? { items: value } : value;
   return sc !== null && typeof sc === 'object' ? { ...out, structuredContent: sc as Record<string, unknown> } : out;
 }
-const sleep = (ms: number) => new Promise<void>(r => setTimeout(r, ms));
 export function failure(message: string, detail?: unknown): ToolOutcome { return { isError: true, content: [{ type: 'text', text: message + (detail === undefined ? '' : `\n${JSON.stringify(detail)}`) }] }; }
 
 export function fullStatus(detail: JobDetail, acceptance: ReturnType<typeof readAcceptance>, now = Date.now()) {
@@ -188,21 +187,17 @@ async function spawnOne(ctx: HandlerContext, args: Args, preResolved?: PreResolv
   const request = { mode, prompt: text(args, 'prompt', true)!, context: contextText(args), files: filesList(args), checks, cwd: workingDirectory(args), name: text(args, 'name'), task: text(args, 'task'), provider, model: resolved.model, effort: resolved.effort, timeoutMs: number(args, 'timeoutMs'), conversation: text(args, 'conversation'), unrestricted: boolean(args, 'unrestricted'), env: validateEnv(args.env),
     ownerChecks: true, onPrepared: ctx.onJobPrepared };
   assertTargetAllowed(provider, resolved);
-  const gate = await confirmUnrestricted(ctx, [{
+  await confirmUnrestricted(ctx, [{
     unrestricted: request.unrestricted,
     provider,
     who: request.name ? `${provider} worker "${request.name}"` : `a new ${provider} worker`,
     cwd: request.cwd ?? ctx.service.repo,
   }]);
-  if (gate.refused) throw new Error(refusedText(gate.refused));
-  if (gate.warning) notes.push(gate.warning);
   const saved = { mode, prompt: request.prompt, context: request.context, files: request.files, cwd: request.cwd, task: request.task, name: request.name, provider: rawProvider, model: rawModel, effort: rawEffort, timeoutMs: request.timeoutMs, unrestricted: request.unrestricted };
   const ack = await ctx.service.spawnJob(request);
   saveRequest(ctx, ack.jobId, saved);
   return checks?.length ? { ...withNotes(ack), checks: checks.map(c => c.name) } : withNotes(ack);
 }
-
-const refusedText = (r: ToolOutcome) => (r.content as { text?: string }[])[0]?.text ?? 'refused';
 
 function saveRequest(ctx: HandlerContext, jobId: string, saved: Record<string, unknown>): void {
   try { writeFileSync(jobFile(ctx.service.repo, jobId, FILES.request), JSON.stringify(saved)); } catch {}
@@ -300,7 +295,7 @@ const spawnJob: Handler = async (ctx, args) => {
     assertTargetAllowed(provider, resolved);
     preResolved.push({ provider, resolved, cfgErrors: cfg.errors, rawProvider, rawModel, rawEffort });
   }
-  const gate = await confirmUnrestricted(
+  await confirmUnrestricted(
     ctx,
     requests.map((r, i) => ({
       unrestricted: boolean(r, 'unrestricted'),
@@ -310,8 +305,7 @@ const spawnJob: Handler = async (ctx, args) => {
       cwd: cwd ?? ctx.service.repo,
     })),
   );
-  if (gate.refused) return gate.refused;
-  const batchCtx: HandlerContext = { ...ctx, unrestrictedGate: gate.warning ? { warning: gate.warning } : {} };
+  const batchCtx: HandlerContext = { ...ctx, batchConfirmed: true };
   const jobs: Record<string, unknown>[] = [];
   for (const [i, r] of requests.entries()) {
     const dropped = [inherited.droppedUnrestricted, overlaid[i]!.droppedUnrestricted].filter((w): w is string => w !== undefined);
@@ -353,14 +347,12 @@ const followUp: Handler = async (ctx, args) => {
       }
     }
     assertClaudeAllowed(provider, request.model === 'default' ? undefined : (request.model ?? head.model));
-    const gate = await confirmUnrestricted(ctx, [{
+    await confirmUnrestricted(ctx, [{
       unrestricted: request.unrestricted,
       provider,
       who: head.name ? `${provider} worker "${head.name}"` : `a new ${provider} worker`,
       cwd: head.cwd ?? ctx.service.repo,
     }]);
-    if (gate.refused) return gate.refused;
-    if (gate.warning) notes.push(gate.warning);
   }
   const ack = await ctx.service.followUp({ ...request, worker: targetWorker });
   try { ctx.onJobPrepared?.(ack.jobId); } catch {}
@@ -429,8 +421,20 @@ const jobStatus: Handler = async (ctx, args) => {
   return structured({ ...fullStatus(viewDetail, acceptance), reportPath, ...turns, ...wait, ...diff });
 };
 
+async function waitForPipeline(ctx: HandlerContext, runId: string, deadline: number) {
+  const { repo } = ctx.service;
+  let run = readPipeline(repo, runId);
+  while (run?.status === 'running' && Date.now() < deadline) {
+    const remaining = deadline - Date.now();
+    await waitForChange(path.dirname(pipelineRecordPath(repo, runId)), Math.min(ctx.pollMs ?? WATCH_RECHECK_MS, remaining), { fallbackMs: ctx.pollMs ?? WAIT_POLL_MS });
+    run = readPipeline(repo, runId);
+  }
+  return run;
+}
+
 const pipelineStatus: Handler = async (ctx, args) => {
-  const runId = text(args, 'runId', true)!; const r = readPipeline(ctx.service.repo, runId);
+  const runId = text(args, 'runId', true)!;
+  const r = await waitForPipeline(ctx, runId, Date.now() + (number(args, 'wait_ms', MAX_WAIT_MS) ?? 0));
   if (!r) throw missingPipelineError(runId);
   return structured(format(args) === 'concise' ? concisePipeline(r) : r, { compact: true });
 };
@@ -472,8 +476,7 @@ const cancelJob: Handler = async (ctx, args) => {
   if (readPipeline(ctx.service.repo, id)) {
     const out = await withQuietNotices(ctx.service.repo, 'run', [id], async () => {
       cancelPipeline(ctx.service.repo, id);
-      let run = readPipeline(ctx.service.repo, id);
-      while (run?.status === 'running' && Date.now() < settleBy) { await sleep(Math.min(step, Math.max(0, settleBy - Date.now()))); run = readPipeline(ctx.service.repo, id); }
+      const run = await waitForPipeline(ctx, id, settleBy);
       const status = run?.status ?? 'unknown';
       const settled = status === 'passed' || status === 'partial' || status === 'failed';
       return { runId: id, status, settled };
@@ -528,6 +531,7 @@ async function validatePipelineStages(ctx: HandlerContext, stages: readonly Stag
     : ctx.service.catalogFor(provider);
   const warnings: string[] = [];
   for (const stage of stages) {
+    stageMode(stage);
     try {
       const provider = requireProvider(stage.provider);
       assertClaudeAllowed(provider.name, stage.model);
@@ -549,7 +553,7 @@ const runPipeline: Handler = async (ctx, args) => {
   const unrestricted = boolean(raw, 'unrestricted');
   const baseWorkDir = spec.workDir ?? ctx.service.repo;
   const stagesByName = new Map(spec.stages.map(s => [s.name, s]));
-  const gate = await confirmUnrestricted(
+  await confirmUnrestricted(
     ctx,
     spec.stages.map(s => {
       const own = s.workDir ?? (s.continues === undefined ? undefined : stagesByName.get(s.continues)?.workDir);
@@ -563,13 +567,11 @@ const runPipeline: Handler = async (ctx, args) => {
     }),
     'pipeline stage',
   );
-  if (gate.refused) return gate.refused;
-  if (gate.warning) warnings.push(gate.warning);
   const run = ctx.service.supervisorUrl
     ? await launchPipeline(ctx.service, spec, { unrestricted })
     : startPipeline(ctx.service, spec, { unrestricted });
   void run.done.catch(err => process.stderr.write(`agent-smith pipeline ${run.runId}: ${String(err)}\n`));
-  return structured({ runId: run.runId, repo: ctx.service.repo, stages: spec.stages.map(s => ({ name: s.name, provider: s.provider, ...(s.dependsOn?.length ? { dependsOn: s.dependsOn } : {}) })), ...(warnings.length ? { warnings } : {}) }, { compact: true });
+  return structured({ runId: run.runId, repo: ctx.service.repo, stages: spec.stages.map(s => ({ name: s.name, role: stageMode(s), provider: s.provider, ...(s.dependsOn?.length ? { dependsOn: s.dependsOn } : {}) })), ...(warnings.length ? { warnings } : {}) }, { compact: true });
 };
 
 const HANDLERS: Readonly<Record<string, Handler>> = {

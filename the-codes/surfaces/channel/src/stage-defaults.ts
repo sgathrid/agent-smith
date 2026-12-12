@@ -47,13 +47,17 @@ export interface MixedSpecInput {
   readonly concurrency?: number; readonly models?: Readonly<Partial<Record<string, string>>>;
   readonly efforts?: Readonly<Partial<Record<string, Effort>>>; readonly stages?: readonly Stage[]; readonly modelConfig?: ModelConfig;
 }
-/** Default implement/review/moderate pipeline from installed providers; explicit `stages` pass through unchanged. */
+/** Default implement/review/moderate pipeline from installed providers. */
 export async function defaultMixedPipeline(input: MixedSpecInput, catalogs?: CatalogSource): Promise<PipelineSpec> {
+  const pipeline = (stages: readonly Stage[]): PipelineSpec => ({
+    name: input.name, workDir: input.workDir, concurrency: input.concurrency,
+    stages: input.task ? stages.map(s => s.prompt === input.task ? s : { ...s, originalTask: input.task }) : stages,
+  });
   if (input.stages) {
     const stages = input.modelConfig
       ? input.stages.map(st => { const r = resolveRequest({ provider: st.provider, model: st.model, effort: st.effort, mode: st.role ?? st.name }, input.modelConfig!); return { ...st, provider: r.provider ?? st.provider, model: r.model, effort: r.effort as Effort | undefined }; })
       : input.stages;
-    return { name: input.name, stages, workDir: input.workDir, concurrency: input.concurrency };
+    return pipeline(stages);
   }
   const { catalogs: cats, error: discoveryError } = await discoverCatalogs({ catalogs });
   const usable = cats.filter(c => c.probeFailed !== true);
@@ -74,5 +78,5 @@ export async function defaultMixedPipeline(input: MixedSpecInput, catalogs?: Cat
     stage('review', { dependsOn: ['implement'], prompt: STAGE_PROMPTS.review }),
     stage('moderate', { dependsOn: ['implement', 'review'], prompt: STAGE_PROMPTS.moderate }),
   ];
-  return { name: input.name, stages, workDir: input.workDir, concurrency: input.concurrency };
+  return pipeline(stages);
 }

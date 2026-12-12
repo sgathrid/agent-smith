@@ -1,4 +1,4 @@
-import {watch}from'node:fs';import {an as newestTeamEventAt,ao as toolLabel,ap as waitingOnSummary,aq as SWARM_WAIT,_ as reasonFromText,ar as checksReason}from'./chunk-normalize.js';/**
+import {watch}from'node:fs';import {ao as newestTeamEventAt,ap as toolLabel,aq as waitingOnSummary,ar as SWARM_WAIT,a0 as reasonFromText,as as checksReason}from'./chunk-normalize.js';/**
  * forge/watch.ts — wake when a job's files change, instead of re-reading them on a timer.
  *
  * A worker runs in another process (the detached supervisor) and reports only through

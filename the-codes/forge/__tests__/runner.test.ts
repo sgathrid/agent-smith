@@ -193,7 +193,8 @@ test('a read-only stage is told its artifact is the only permitted write', () =>
     const guidanceAt = prompt.indexOf(MODE_PRESETS[name].guidance);
     assert.ok(guidanceAt >= 0 && guidanceAt < prompt.indexOf('read-only apart from'), 'the qualification comes after the guidance');
   }
-  // A custom role that is not a read-only mode keeps the plain wording.
+  const verify = buildStagePrompt({ stage: stage({ name: 'qa', role: 'verify' }), workDir: work, inputs: [], attempt: 1 });
+  assert.doesNotMatch(verify, /make any code changes/);
   const implement = buildStagePrompt({ stage: stage({ name: 'implement' }), workDir: work, inputs: [], attempt: 1 });
   assert.doesNotMatch(implement, /read-only apart from/);
   assert.match(buildStagePrompt({ stage: stage({ name: 'qa', role: 'review' }), workDir: work, inputs: [], attempt: 1 }), /read-only apart from/);

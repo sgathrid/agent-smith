@@ -61,15 +61,21 @@ test('decline, cancel or no answer: isError with the next step, and nothing spaw
   }
 });
 
-test('no elicitation capability: proceeds as before, with a warning in the ack', async () => {
+test('required confirmation without form elicitation launches nothing', async () => {
   for (const h of [harness({ caps: {} }), harness({ caps: { elicitation: { url: {} } } }), harness({ server: false })]) {
-    const r = await callTool(h.ctx, 'spawn_job', spawnArgs);
-    assert.equal(r.isError, undefined, text(r));
-    assert.ok(body(r).warnings.includes(UNCONFIRMED_UNRESTRICTED));
-    assert.equal(h.spawned[0]!.unrestricted, true);
-    const resumed = await callTool(h.ctx, 'follow_up', { worker: 'Ada', prompt: 'more', unrestricted: true });
-    assert.ok(body(resumed).warnings.includes(UNCONFIRMED_UNRESTRICTED));
+    for (const [tool, args] of [
+      ['spawn_job', spawnArgs],
+      ['spawn_job', { ...spawnArgs, variants: [{ name: 'A' }, { name: 'B' }] }],
+      ['follow_up', { worker: 'Ada', prompt: 'more', unrestricted: true }],
+      ['run_pipeline', { spec: { name: 'p', unrestricted: true, stages: [{ name: 'implement', provider: 'codex' }] } }],
+    ] as const) {
+      const result = await callTool(h.ctx, tool, args);
+      assert.equal(result.isError, true, tool);
+      assert.equal(text(result), UNCONFIRMED_UNRESTRICTED, tool);
+    }
+    assert.equal(h.spawned.length, 0);
     assert.equal(h.asked.length, 0);
+    assert.equal(existsSync(path.join(h.repo, '.agent-smith', 'pipelines')), false);
   }
 });
 
@@ -237,8 +243,8 @@ test('run_pipeline confirmation names each stage effective workDir including con
       workDir: h.repo,
       unrestricted: true,
       stages: [
-        { name: 'a', provider: 'codex', workDir: 'sub-pkg', prompt: 'one' },
-        { name: 'b', provider: 'codex', continues: 'a', dependsOn: ['a'], prompt: 'two' },
+        { name: 'a', role: 'implement', provider: 'codex', workDir: 'sub-pkg', prompt: 'one' },
+        { name: 'b', role: 'implement', provider: 'codex', continues: 'a', dependsOn: ['a'], prompt: 'two' },
       ],
     },
   });

@@ -930,6 +930,20 @@ describe('completion notices', () => {
       return host;
     };
 
+    test('only the interactive owner of a running pipeline gets a notice instead of waiting', async ($, on) => {
+      const run = { runId: 'p1', pipeline: 'ship', startedAt: RUNNING_NOW, finishedAt: null, status: 'running', stageResults: {} };
+      const file = '/work/.agent-smith/pipelines/p1.json';
+      const files = { [file]: JSON.stringify(run) };
+      noticeHost(on, files, []);
+      await $.session.start({ surface: 'terminal', isInteractive: true, cwd: '/work' } as never);
+      await launched($, 'p1', '/work', 'run');
+      const wait = (extra = {}) => statusWait($, { id: undefined, runId: 'p1', ...extra }, 'pipeline_status');
+      expect((await wait()).deny).toContain('pipeline_status without wait_ms');
+      expect((await wait({ agentId: 'sub' })).deny).toBeUndefined();
+      files[file] = JSON.stringify({ ...run, status: 'passed', finishedAt: RUNNING_NOW + 1000 });
+      expect((await wait()).deny).toBeUndefined();
+    });
+
     test('the main loop is denied and the tool is not called', async ($, on) => {
       const host = await owning($, on);
       const r = await statusWait($) as any;

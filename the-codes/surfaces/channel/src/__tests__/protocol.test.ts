@@ -70,11 +70,16 @@ setTimeout(()=>{console.log(JSON.stringify({type:'item.completed',item:{id:'answ
     const argv = JSON.parse(readFileSync(path.join(repo, '.agent-smith', 'jobs', followup.jobId, 'argv.json'), 'utf8')).argv;
     assert.deepEqual(argv.slice(0, 3), ['exec', 'resume', 'fixture-thread']);
     for (const exitCode of [0, 7]) {
-      const run = data(await client.callTool({ name: 'run_pipeline', arguments: { spec: { name: 'fixture', stages: [{ name: 'implement', provider: 'codex', prompt: 'Write detailed findings', checks: [{ name: 'acceptance', command: `node -e 'process.exit(${exitCode})'` }] }] } } }));
+      const run = data(await client.callTool({ name: 'run_pipeline', arguments: { spec: { name: 'fixture', task: 'Check MARIGOLD without changes.', stages: [{ name: 'security-review', role: 'review', provider: 'codex', prompt: 'Write detailed findings', checks: [{ name: 'acceptance', command: `node -e 'process.exit(${exitCode})'` }] }] } } }));
       assert.equal(run.repo, repo);
-      const result = await until(async () => data(await client.callTool({ name: 'pipeline_status', arguments: { runId: run.runId, response_format: 'detailed' } })), r => r.status !== 'running');
+      assert.equal(run.stages[0].role, 'review');
+      const result = data(await client.callTool({ name: 'pipeline_status', arguments: { runId: run.runId, wait_ms: 30_000, response_format: 'detailed' } }));
       assert.equal(result.status, exitCode === 0 ? 'passed' : 'failed', JSON.stringify(result));
-      const stage = result.stageResults.implement;
+      const stage = result.stageResults['security-review'];
+      const args = JSON.parse(readFileSync(path.join(repo, '.agent-smith', 'jobs', stage.jobId, 'argv.json'), 'utf8')).argv;
+      assert.match(args.at(-1), /Check MARIGOLD without changes.*Write detailed findings/s);
+      assert.match(args.at(-1), /read-only apart from the output artifact/);
+      assert.doesNotMatch(args.at(-1), /make any code changes/);
       assert.equal(stage.acceptance, exitCode === 0 ? 'passed' : 'failed');
       assert.ok(stage.jobId); assert.equal(readFileSync(path.join(repo, '.agent-smith', 'pipelines', run.runId, 'artifacts', stage.resultPath), 'utf8'), 'FULL WORKER FINDINGS: fixture artifact preserved');
     }
@@ -177,8 +182,8 @@ else setTimeout(finish,1800);
     const unchecked = await nextTurn('survivor', replaced.jobId);
     assert.equal(unchecked.status, 'succeeded'); assert.equal(unchecked.acceptance.state, 'unchecked');
     const pipeline = await call('run_pipeline', { spec: { name: 'reload-pipeline', stages: [
-      { name: 'one', provider: 'codex', prompt: 'first', checks },
-      { name: 'two', provider: 'codex', prompt: 'second', dependsOn: ['one'], checks },
+      { name: 'one', role: 'implement', provider: 'codex', prompt: 'first', checks },
+      { name: 'two', role: 'implement', provider: 'codex', prompt: 'second', dependsOn: ['one'], checks },
     ] } });
     process.kill(second.transport.pid!, 'SIGKILL');
     await second.client.close();

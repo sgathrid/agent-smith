@@ -74,16 +74,11 @@ test('exactly the structured tools declare an outputSchema, all open to new fiel
   for (const t of TOOL_DEFS.filter(d => d.outputSchema)) assert.equal(t.outputSchema!.additionalProperties, true, t.name);
 });
 
-test('spawn_job acks validate, with and without checks and warnings', async () => {
+test('spawn_job acks validate, with and without checks', async () => {
   const plain = assertValid('spawn_job', await callTool(ctx, 'spawn_job', { mode: 'review', provider: 'codex', prompt: 'x' }), 'spawn_job');
   assert.equal(plain.jobId, 'job-1'); assert.equal('taskHandle' in plain, false);
   const gated = assertValid('spawn_job', await callTool(ctx, 'spawn_job', { mode: 'review', provider: 'codex', prompt: 'x', checks: [{ name: 'tests', command: 'true' }] }), 'spawn_job checks');
   assert.deepEqual(gated.checks, ['tests']);
-  const prior = process.env.AGENT_SMITH_CONFIRM_UNRESTRICTED; process.env.AGENT_SMITH_CONFIRM_UNRESTRICTED = '1';
-  try {
-    const warned = assertValid('spawn_job', await callTool(ctx, 'spawn_job', { mode: 'review', provider: 'codex', prompt: 'x', unrestricted: true }), 'spawn_job unconfirmed');
-    assert.ok((warned.warnings as string[]).some(w => /not confirmed/.test(w)));
-  } finally { if (prior === undefined) delete process.env.AGENT_SMITH_CONFIRM_UNRESTRICTED; else process.env.AGENT_SMITH_CONFIRM_UNRESTRICTED = prior; }
 });
 
 test('status validates concise and detailed, for every lifecycle, with wait_ms and include_diff', async () => {

@@ -62,3 +62,10 @@ export const STAGE_PROMPTS: Readonly<Record<'review' | 'moderate', string>> = Ob
 export function isMode(value: string): value is Mode {
   return (MODES as readonly string[]).includes(value);
 }
+
+/** A display name is not permission to edit. Only built-in names imply a mode. */
+export function stageMode(stage: { name: string; role?: string | undefined }): Mode {
+  const role = stage.role ?? stage.name;
+  if (isMode(role)) return role;
+  throw new Error(`stage '${stage.name}' needs a role: ${MODES.join(', ')}.`);
+}

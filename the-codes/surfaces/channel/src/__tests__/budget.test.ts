@@ -219,7 +219,7 @@ test('conciseStatus: a failed turn keeps why it failed; a running turn keeps liv
   assert.ok((long.report as string).startsWith('x'.repeat(2_000)));
 });
 
-test('tool descriptions + input schemas: <= 14,000 chars across all tools (Claude reads them every session)', () => {
+test('tool descriptions + input schemas: <= 14,000 chars across all tools (clients without tool search)', () => {
   const chars = (t: (typeof TOOL_DEFS)[number]) => t.description.length + JSON.stringify(t.inputSchema).length;
   const per = Object.fromEntries(TOOL_DEFS.map(t => [t.name, chars(t)]));
   const total = Object.values(per).reduce((a, b) => a + b, 0);

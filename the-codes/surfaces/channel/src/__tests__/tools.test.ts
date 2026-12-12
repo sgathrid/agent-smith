@@ -97,9 +97,21 @@ test('default pipeline derives providers from installed catalogs', async () => {
   await assert.rejects(defaultMixedPipeline({ name: 'p', task: 't' }, async () => [cat('agy'), cat('codex')]), /^Error: pass stages with a provider each: installed are agy, codex\.$/);
   const one = await defaultMixedPipeline({ name: 'p', task: 't' }, async () => [cat('codex')]);
   assert.deepEqual(one.stages.map(s => s.provider), ['codex', 'codex', 'codex']);
+  assert.deepEqual(one.stages.map(s => s.originalTask ?? s.prompt), ['t', 't', 't']);
   assert.equal(one.stages[0]!.model, 'codex-m'); assert.equal(one.stages[0]!.effort, 'high');
   await assert.rejects(defaultMixedPipeline({ name: 'p', task: 't' }, async () => []), /No coding agent installed: install one of agy, codex, opencode, kimi\./);
   await assert.rejects(defaultMixedPipeline({ name: 'p', task: 't' }, async () => { throw new Error('cli crashed'); }), /discovery failed.*cli crashed/i);
+});
+
+test('run_pipeline rejects ambiguous stage permissions before dispatch', async () => {
+  const ctx = ctxWith([cat('codex')]);
+  for (const role of [undefined, 'reveiw']) {
+    const result = await callTool(ctx, 'run_pipeline', { spec: { name: 'audit', stages: [
+      { name: 'security-review', role, provider: 'codex' },
+    ] } });
+    assert.equal(result.isError, true);
+    assert.match(text(result), /security-review.*needs a role: .*review/);
+  }
 });
 
 test('run_pipeline stages accept continues, inherit its provider, and reject a bad spec before starting anything', async () => {
@@ -108,8 +120,8 @@ test('run_pipeline stages accept continues, inherit its provider, and reject a b
   assert.deepEqual(stageSchema.required, ['name']);
   const ctx = ctxWith([cat('agy'), cat('codex')]);
   const run = (fix: Record<string, unknown>) => callTool(ctx, 'run_pipeline', { spec: { name: 'p', stages: [
-    { name: 'build', provider: 'agy', prompt: 'b' }, { name: 'review', provider: 'codex', prompt: 'r', dependsOn: ['build'] },
-    { name: 'fix', prompt: 'f', dependsOn: ['review'], ...fix }] } });
+    { name: 'build', role: 'implement', provider: 'agy', prompt: 'b' }, { name: 'review', provider: 'codex', prompt: 'r', dependsOn: ['build'] },
+    { name: 'fix', role: 'implement', prompt: 'f', dependsOn: ['review'], ...fix }] } });
   const text = (r: { content: unknown }) => ((r.content as { text: string }[])[0]!).text;
   const cases: Array<[Record<string, unknown>, RegExp]> = [
     [{}, /stage 'fix' needs a provider/],
@@ -138,7 +150,7 @@ test('run_pipeline validates stage models and efforts against catalogs before la
   ] } as HandlerContext;
 
   const badModel = await callTool(ctx, 'run_pipeline', { spec: { name: 'p', stages: [
-    { name: 'build', provider: 'agy', prompt: 'b' },
+    { name: 'build', role: 'implement', provider: 'agy', prompt: 'b' },
     { name: 'review', provider: 'agy', model: 'x', prompt: 'r', dependsOn: ['build'] },
   ] } });
   assert.equal(badModel.isError, true);
@@ -151,8 +163,8 @@ test('run_pipeline validates stage models and efforts against catalogs before la
   assert.match(text(badEffort), /^stage 'review': effort "high" is not valid for codex model "mini"\. Valid efforts: low\.$/);
 
   const badContinued = await callTool(ctx, 'run_pipeline', { spec: { name: 'p', stages: [
-    { name: 'build', provider: 'agy', prompt: 'b' },
-    { name: 'fix', continues: 'build', model: 'nope', prompt: 'f', dependsOn: ['build'] },
+    { name: 'build', role: 'implement', provider: 'agy', prompt: 'b' },
+    { name: 'fix', role: 'implement', continues: 'build', model: 'nope', prompt: 'f', dependsOn: ['build'] },
   ] } });
   assert.equal(badContinued.isError, true);
   assert.match(text(badContinued), /^stage 'fix': unknown model "nope" for agy\. Valid model ids: agy-m\.$/);
@@ -161,8 +173,8 @@ test('run_pipeline validates stage models and efforts against catalogs before la
   const okService = { repo: mkdtempSync(path.join(tmpdir(), 'agent-smith-pipe-ok-')) } as never;
   const okCtx = { ...ctx, service: okService } as HandlerContext;
   const warned = await callTool(okCtx, 'run_pipeline', { spec: { name: 'p', stages: [
-    { name: 'a', provider: 'opencode', model: 'oc-x', prompt: 'a' },
-    { name: 'b', provider: 'kimi', effort: 'high', prompt: 'b' },
+    { name: 'a', role: 'implement', provider: 'opencode', model: 'oc-x', prompt: 'a' },
+    { name: 'b', role: 'implement', provider: 'kimi', effort: 'high', prompt: 'b' },
   ] } });
   assert.equal(warned.isError, undefined, text(warned));
   assert.equal(body(warned).warnings.length, 2);
@@ -170,14 +182,14 @@ test('run_pipeline validates stage models and efforts against catalogs before la
   assert.match(body(warned).warnings[1], /kimi has no per-run effort flag/);
 
   const clean = await callTool(okCtx, 'run_pipeline', { spec: { name: 'p', stages: [
-    { name: 'a', provider: 'agy', model: 'agy-m', effort: 'high', prompt: 'a' },
+    { name: 'a', role: 'implement', provider: 'agy', model: 'agy-m', effort: 'high', prompt: 'a' },
   ] } });
   assert.equal(clean.isError, undefined, text(clean));
   assert.equal('warnings' in body(clean), false);
 });
 
 test('explicit stages are unchanged', async () => {
-  const stages = [{ name: 'a', provider: 'opencode', prompt: 'x' }];
+  const stages = [{ name: 'a', role: 'implement', provider: 'opencode', prompt: 'x' }];
   const spec = await defaultMixedPipeline({ name: 'p', task: '', stages }, async () => { throw new Error('should not be called'); });
   assert.equal(spec.stages, stages);
 });
@@ -522,6 +534,14 @@ test('status: concise report and changedFiles are bounded with factual truncatio
   assert.equal(body(await callTool(running, 'status', { id: 'j', response_format: 'detailed' })).latestSummary, 'Running the checks.');
 });
 
+test('pipeline_status bounds the wait and returns a live snapshot on timeout', async () => {
+  const ctx = ctxWith([]);
+  writePipelineRecord(ctx.service.repo, 'live', { runId: 'live', pipeline: 'p', status: 'running', startedAt: Date.now(), finishedAt: null, stageResults: {} });
+  const read = (wait_ms: number) => callTool(ctx, 'pipeline_status', { runId: 'live', wait_ms });
+  assert.equal(body(await read(10)).status, 'running');
+  assert.equal((await read(60_001)).isError, true);
+});
+
 test('pipeline_status: concise drops observations and repeats; detailed is the raw record', async () => {
   const ctx = withService({});
   const cmd = 'node -e "' + 'x'.repeat(2_000) + '"';
@@ -741,7 +761,7 @@ test('run_pipeline, pipeline_status and cancel return compact single-line JSON w
   const cp = await callTool(ctx, 'cancel', { id: 'run-1' });
   assert.equal(text(cp).includes('\n'), false, 'cancel pipeline should be compact');
   assert.ok(cp.structuredContent);
-  const rp = await callTool(ctx, 'run_pipeline', { spec: { name: 'ship', stages: [{ name: 'a', provider: 'codex', prompt: 'go' }] } });
+  const rp = await callTool(ctx, 'run_pipeline', { spec: { name: 'ship', stages: [{ name: 'a', role: 'implement', provider: 'codex', prompt: 'go' }] } });
   assert.equal(text(rp).includes('\n'), false, 'run_pipeline should be compact');
   assert.ok(rp.structuredContent);
 });
@@ -1043,7 +1063,7 @@ test('Claude is hidden and refused unless the user opts in', async () => {
   assert.ok(!listed.some((id: string) => id.includes('claude')), listed.join(', '));
   assert.equal(r.providers.find((p: any) => p.name === 'agy').defaultModel, undefined);
   for (const def of TOOL_DEFS) assert.ok(!JSON.stringify(def.inputSchema).includes('"claude"'), def.name);
-  const pipeline = await callTool(ctxWith([agy]), 'run_pipeline', { spec: { name: 'p', stages: [{ name: 'impl', provider: 'agy', model: 'claude-opus-5-5', prompt: 'x' }] } });
+  const pipeline = await callTool(ctxWith([agy]), 'run_pipeline', { spec: { name: 'p', stages: [{ name: 'impl', role: 'implement', provider: 'agy', model: 'claude-opus-5-5', prompt: 'x' }] } });
   assert.equal(pipeline.isError, true);
   assert.match(text(pipeline), /stage 'impl': model "claude-opus-5-5" on agy is not available/);
   assert.equal(text(await callTool(ctxWith([agy]), 'spawn_job', { mode: 'review', provider: 'claude', prompt: 'x' })), 'provider claude is not available: Claude models run natively here.');
