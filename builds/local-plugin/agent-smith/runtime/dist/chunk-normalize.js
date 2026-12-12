@@ -9949,6 +9949,7 @@ class AgentSmithReader {
             role: manifest?.role ?? manifest?.mode ?? null,
             latestSummary: progress?.latestSummary ?? manifest?.latestSummary ?? null,
             summarySource: progress?.summarySource ?? manifest?.summarySource ?? null,
+            cwd: manifest?.cwd ?? null,
             [SMITH_PAYLOAD.mode]: manifest?.mode ?? null,
             [SMITH_PAYLOAD.model]: manifest?.model ?? null,
             ...(manifest?.modelResolved === undefined ? {} : { modelResolved: manifest.modelResolved }),

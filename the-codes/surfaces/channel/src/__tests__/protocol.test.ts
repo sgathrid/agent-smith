@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { initGitRepo } from '../../../../forge/testing/git-repo.ts';
 import test from 'node:test';
 import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
@@ -233,4 +235,81 @@ console.log(JSON.stringify(event));process.exitCode=1;
       assert.match(notice.content!, /out of credits/);
     }
   } finally { await client.close(); rmSync(repo, { recursive: true, force: true }); }
+});
+
+test('MCP keeps concurrent linked worktrees separate across steering, follow-up, checks and removal', async () => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'smith-linked-'));
+  const repo = mkdtempSync(path.join(root, 'parent-'));
+  const tree = (name: string) => path.join(root, name);
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: repo, stdio: 'pipe' });
+  initGitRepo(repo, { 'answer.txt': 'base\n' });
+  const names = ['Ada', 'Lin'];
+  for (const name of names) git('worktree', 'add', '--detach', tree(name), 'HEAD');
+  writeFileSync(path.join(repo, 'answer.txt'), 'parent edits\n');
+  const fake = path.join(root, 'codex.cjs');
+  writeFileSync(fake, `#!${process.execPath}
+const fs = require('node:fs'), path = require('node:path');
+if (!process.argv.includes('exec')) process.exit(0);
+const name = path.basename(process.cwd()), resumed = process.argv.includes('resume');
+if (resumed && !process.argv.includes('thread-' + name)) process.exit(2);
+fs.appendFileSync('answer.txt', name + (resumed ? ' second' : ' first') + '\\n');
+console.log(JSON.stringify({ type: 'thread.started', thread_id: 'thread-' + name }));
+const finish = () => {
+  console.log(JSON.stringify({ type: 'item.completed', item: { id: 'a', type: 'agent_message', text: 'Done in ' + name } }));
+  console.log(JSON.stringify({ type: 'turn.completed' }));
+};
+if (resumed) finish();
+else {
+  const timer = setInterval(() => { if (fs.existsSync(path.join(__dirname, 'release-' + name))) { clearInterval(timer); finish(); } }, 30);
+  setTimeout(() => process.exit(3), ${scaled(60_000)}).unref();
+}
+`, { mode: 0o755 });
+  const client = new Client({ name: 'linked', version: '1' });
+  const transport = new StdioClientTransport({ command: process.execPath, args: ['--experimental-strip-types', server, repo],
+    env: { PATH: process.env.PATH!, AGENT_SMITH_CODEX_BIN: fake, AGENT_SMITH_NO_CATALOG_WARMUP: '1' } });
+  const call = async (name: string, args: Record<string, unknown>) => {
+    const result = await client.callTool({ name, arguments: args });
+    assert.ok(!result.isError, JSON.stringify(result.content));
+    return data(result);
+  };
+  const settled = (id: string) => call('status', { id, wait_ms: 30_000, include_diff: true, response_format: 'detailed' });
+  try {
+    await client.connect(transport);
+    await Promise.all(names.map(name => call('spawn_job', {
+      name, mode: 'implement', prompt: 'Edit answer.txt', provider: 'codex', cwd: tree(name),
+      checks: [{ name: 'local edit', command: `grep -q '^${name} ' answer.txt` }],
+    })));
+    await Promise.all(names.map(id => until(() => call('status', { id, response_format: 'detailed' }), r => r.resumable)));
+    const running = await call('list_jobs', { status: 'running', response_format: 'detailed' });
+    assert.ok(Array.isArray(running)); assert.equal(running.length, 2);
+    for (const worker of running) assert.equal(worker.cwd, tree(worker.name));
+    assert.equal((await call('steer', { worker: 'Ada', prompt: 'Revise now' })).action, 'interrupting');
+    writeFileSync(tree('release-Lin'), '');
+    assert.equal((await settled('Lin')).acceptance.state, 'accepted');
+    await call('follow_up', { worker: 'Lin', prompt: 'Revise again' });
+    for (const name of names) {
+      const result = await settled(name);
+      assert.equal(result.turn, 2);
+      assert.equal(result.cwd, tree(name));
+      assert.equal(result.acceptance.state, 'accepted');
+      assert.deepEqual(result.changedFiles, ['answer.txt']);
+      assert.match(result.diff, new RegExp(`\\+${name} first\\n\\+${name} second`));
+      assert.doesNotMatch(result.diff, /parent edits/);
+      assert.equal(readFileSync(path.join(tree(name), 'answer.txt'), 'utf8'), `base\n${name} first\n${name} second\n`);
+    }
+    assert.equal(readFileSync(path.join(repo, 'answer.txt'), 'utf8'), 'parent edits\n');
+    git('worktree', 'remove', '--force', tree('Lin'));
+    const gone = await settled('Lin');
+    assert.equal(gone.diff, null); assert.match(gone.diffNote, /no longer exists/);
+    for (const name of ['follow_up', 'steer']) {
+      const retry = await client.callTool({ name, arguments: { worker: 'Lin', prompt: 'One more' } });
+      assert.equal(retry.isError, true, JSON.stringify(retry.content));
+      assert.match((retry.content as { text: string }[])[0]!.text, /cwd ".*Lin" is not a directory/);
+    }
+    assert.equal((await settled('Lin')).turn, 2);
+    assert.equal(existsSync(tree('Lin')), false);
+  } finally {
+    for (const name of names) writeFileSync(tree('release-' + name), '');
+    await client.close(); rmSync(root, { recursive: true, force: true });
+  }
 });

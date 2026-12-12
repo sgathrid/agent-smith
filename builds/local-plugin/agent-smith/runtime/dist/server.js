@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import process$1 from'node:process';import {randomUUID,randomBytes}from'node:crypto';import {readFileSync,existsSync,statSync,rmSync,writeFileSync,mkdirSync,linkSync,unlinkSync,renameSync,readdirSync}from'node:fs';import path from'node:path';import {l as livenessOf,L as LIVENESS_STATES,w as waitForChange,c as claimMarkerPath}from'./chunk-notice.js';import {f as failedReason,a as allowedProviders,E as EFFORTS$1,M as MAX_WATCHED_FILES,v as validateEnv,g as getCatalogs,b as visibleCatalog,l as launchPipeline,c as continuationModelAndEffort,d as assertClaudeAllowed,r as requireProvider,e as validateModelAndEffort,h as visibleAliases,p as probeProviders,F as ForgeService}from'./chunk-service.js';import {f as failedCheckMap,j as jobSummary,i as isTerminalStatus,h as hasTeam,t as teamCounts,c as classify,R as REASONS,M as MODES$1,a as MODE_PRESETS,D as DEFAULT_TIMEOUT_MS,b as inheritContinuedProviders,p as providerNames,S as STAGE_PROMPTS,v as validateSpec,s as startPipeline,d as stageMode,r as readPipeline,m as missingPipelineError,e as jobDir,g as jobFile,F as FILES,k as readAcceptance,l as cancelPipeline,n as pipelineRecordPath,o as isWorkerIdle,q as findProvider,u as effectiveDefaultUnrestricted,w as isMode,x as isTerminalForgeStatus}from'./chunk-normalize.js';import os from'node:os';import {execFile}from'node:child_process';import'node:url';import'node:timers/promises';import'node:fs/promises';import'node:readline';//#region rolldown:runtime
+import process$1 from'node:process';import {randomUUID,randomBytes}from'node:crypto';import {readFileSync,existsSync,rmSync,writeFileSync,mkdirSync,linkSync,unlinkSync,renameSync,readdirSync}from'node:fs';import path from'node:path';import {l as livenessOf,L as LIVENESS_STATES,w as waitForChange,c as claimMarkerPath}from'./chunk-notice.js';import {f as failedReason,a as allowedProviders,E as EFFORTS$1,M as MAX_WATCHED_FILES,v as validateEnv,r as requireWorkingDirectory,g as getCatalogs,b as visibleCatalog,l as launchPipeline,c as continuationModelAndEffort,d as assertClaudeAllowed,e as requireProvider,h as validateModelAndEffort,i as visibleAliases,p as probeProviders,F as ForgeService}from'./chunk-service.js';import {f as failedCheckMap,j as jobSummary,i as isTerminalStatus,h as hasTeam,t as teamCounts,c as classify,R as REASONS,M as MODES$1,a as MODE_PRESETS,D as DEFAULT_TIMEOUT_MS,b as inheritContinuedProviders,p as providerNames,S as STAGE_PROMPTS,v as validateSpec,s as startPipeline,d as stageMode,r as readPipeline,m as missingPipelineError,e as jobDir,g as jobFile,F as FILES,k as readAcceptance,l as cancelPipeline,n as pipelineRecordPath,o as isWorkerIdle,q as findProvider,u as effectiveDefaultUnrestricted,w as isMode,x as isTerminalForgeStatus}from'./chunk-normalize.js';import os from'node:os';import {execFile}from'node:child_process';import'node:url';import'node:timers/promises';import'node:fs/promises';import'node:readline';//#region rolldown:runtime
 var __create = Object.create;
 var __defProp = Object.defineProperty;
 var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
@@ -25688,6 +25688,7 @@ const STATUS_OUTPUT = open({
     ...jobFields,
     acceptance: ACCEPTANCE_OUTPUT,
     digest: DIGEST_OUTPUT,
+    cwd: typed(['string', 'null'], 'Worker directory (detailed); may differ from the repository holding its jobs.'),
     durationMs: typed(['number', 'null']),
     changedFileCount: typed('integer'), changedFiles: strings("Files changed across the worker's turns, or in that turn for a job ID (the first 20 when concise)."),
     reportPath: typed('string', 'Absolute path to the full report.'),
@@ -25847,14 +25848,7 @@ function workingDirectory(args) {
     const cwd = text(args, 'cwd');
     if (cwd === undefined)
         return undefined;
-    if (!path.isAbsolute(cwd))
-        throw new Error(`cwd must be an absolute path (got "${cwd}").`);
-    try {
-        if (statSync(cwd).isDirectory())
-            return cwd;
-    }
-    catch { }
-    throw new Error(`cwd "${cwd}" is not a directory.`);
+    return requireWorkingDirectory(cwd);
 }
 function number(args, key, max = Number.MAX_SAFE_INTEGER) {
     const v = args[key];

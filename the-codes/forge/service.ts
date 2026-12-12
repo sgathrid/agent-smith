@@ -57,7 +57,7 @@ import { compareTurnPriority, isTerminalStatus, isWorkerIdle, pickHead, type Tur
 import { WorkerIndexStore } from './worker-index.ts';
 import { LOCK_WAIT_MS, withWorkerLock } from './worker-lock.ts';
 import {
-  checkAgainstCatalog, validateModelAndEffort, resolveTimeoutMs, ENV_KEYS_FILE, modeError, requireProvider, turnStartInput,
+  checkAgainstCatalog, validateModelAndEffort, resolveTimeoutMs, ENV_KEYS_FILE, modeError, requireProvider, requireWorkingDirectory, turnStartInput,
   type FollowUpRequest, type MessageAck, type SpawnAck, type SpawnRequest, type SteerRequest, type TrackedSpawn, type TurnSpec,
 } from './spawn-request.ts';
 import { assertClaudeAllowed, visibleCatalog } from '../providers/claude-gate.ts';
@@ -1331,6 +1331,9 @@ export class ForgeService {
       const headId = this.workerHeadId(workerId) ?? firstHeadId;
       const head = this.readManifestSync(headId);
       if (head === null) throw this.notFound(ref);
+      // A caller-owned worktree may have been removed since the last turn.
+      // Check the locked head before accepting a message or interrupting a worker.
+      if (head.cwd) requireWorkingDirectory(head.cwd);
       if (this.ownerLive(headId, head)) return this.enqueue(sender, headId, head, entry, env, warnings, checkCatalog, catalog);
       return this.coldStart(sender, head, entry, env, warnings, checkCatalog, catalog);
     }, { waitMs: LAUNCH_ACK_MS + LOCK_WAIT_MS });
@@ -1862,7 +1865,6 @@ export class ForgeService {
       pipeline: typeof raw['pipeline'] === 'string' ? raw['pipeline'] : null,
       stage: typeof raw['stage'] === 'string' ? raw['stage'] : null,
       conversation: typeof raw['conversation'] === 'string' ? raw['conversation'] : null,
-      cwd: manifest?.cwd ?? null,
       ...(manifest === null
         ? {}
         : {

@@ -1079,6 +1079,16 @@ class WorkerIndexStore {
     }
 }const MIN_TIMEOUT_MS = 1_000;
 const MAX_TIMEOUT_MS = 6 * 60 * 60_000;
+function requireWorkingDirectory(cwd) {
+    if (!path.isAbsolute(cwd))
+        throw new Error(`cwd must be an absolute path (got "${cwd}").`);
+    try {
+        if (statSync(cwd).isDirectory())
+            return cwd;
+    }
+    catch { }
+    throw new Error(`cwd "${cwd}" is not a directory.`);
+}
 function resolveTimeoutMs(ms) {
     if (ms === undefined)
         return DEFAULT_TIMEOUT_MS$1;
@@ -1294,6 +1304,7 @@ function toSummary(observed) {
         unrestricted: raw['unrestricted'] === true,
         resumable: typeof raw['conversation'] === 'string' && raw['conversation'] !== '',
         mode: observed.mode,
+        cwd: typeof raw['cwd'] === 'string' ? raw['cwd'] : null,
         model: observed.model,
         ...(typeof raw['modelResolved'] === 'string' || raw['modelResolved'] === null ? { modelResolved: raw['modelResolved'] } : {}),
         effort: typeof raw['effort'] === 'string' ? raw['effort'] : null,
@@ -2753,6 +2764,10 @@ class ForgeService {
             const head = this.readManifestSync(headId);
             if (head === null)
                 throw this.notFound(ref);
+            // A caller-owned worktree may have been removed since the last turn.
+            // Check the locked head before accepting a message or interrupting a worker.
+            if (head.cwd)
+                requireWorkingDirectory(head.cwd);
             if (this.ownerLive(headId, head))
                 return this.enqueue(sender, headId, head, entry, env, warnings, checkCatalog, catalog);
             return this.coldStart(sender, head, entry, env, warnings, checkCatalog, catalog);
@@ -3257,7 +3272,6 @@ class ForgeService {
             pipeline: typeof raw['pipeline'] === 'string' ? raw['pipeline'] : null,
             stage: typeof raw['stage'] === 'string' ? raw['stage'] : null,
             conversation: typeof raw['conversation'] === 'string' ? raw['conversation'] : null,
-            cwd: manifest?.cwd ?? null,
             ...(manifest === null
                 ? {}
                 : {
@@ -3326,4 +3340,4 @@ function describe(err) {
     if (err instanceof Error)
         return err.message;
     return String(err);
-}export{EFFORTS as E,ForgeService as F,MAX_WATCHED_FILES as M,allowedProviders as a,visibleCatalog as b,continuationModelAndEffort as c,assertClaudeAllowed as d,validateModelAndEffort as e,failedReason as f,getCatalogs as g,visibleAliases as h,launchPipeline as l,probeProviders as p,requireProvider as r,validateEnv as v};
+}export{EFFORTS as E,ForgeService as F,MAX_WATCHED_FILES as M,allowedProviders as a,visibleCatalog as b,continuationModelAndEffort as c,assertClaudeAllowed as d,requireProvider as e,failedReason as f,getCatalogs as g,validateModelAndEffort as h,visibleAliases as i,launchPipeline as l,probeProviders as p,requireWorkingDirectory as r,validateEnv as v};

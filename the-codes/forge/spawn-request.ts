@@ -1,3 +1,5 @@
+import path from 'node:path';
+import { statSync } from 'node:fs';
 import { findProvider, getProvider, providerNames } from '../providers/registry.ts';
 import type { ModelCatalog, Provider } from '../providers/types.js';
 import { MODE_PRESETS, MODES } from './modes.ts';
@@ -8,6 +10,14 @@ import { DEFAULT_TIMEOUT_MS, type ContinuationKind, type LegacyContinuationKind,
 
 export const MIN_TIMEOUT_MS = 1_000;
 export const MAX_TIMEOUT_MS = 6 * 60 * 60_000;
+
+export function requireWorkingDirectory(cwd: string): string {
+  if (!path.isAbsolute(cwd)) throw new Error(`cwd must be an absolute path (got "${cwd}").`);
+  try {
+    if (statSync(cwd).isDirectory()) return cwd;
+  } catch {}
+  throw new Error(`cwd "${cwd}" is not a directory.`);
+}
 
 export interface SpawnRequest {
   readonly name?: string;

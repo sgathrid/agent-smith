@@ -28,6 +28,7 @@ export interface JobSummary {
   readonly status: ObservedJob['status'];
   readonly provider: string | null;
   readonly mode: string | null;
+  readonly cwd?: string | null;
   readonly model: string | null;
   readonly modelResolved?: string | null;
   readonly effort?: string | null;
@@ -94,7 +95,7 @@ export function failedReason(d: { readonly status: string; readonly reason?: str
   return stored ? stored : reasonFromText(d.error);
 }
 
-export function toSummary(observed: ObservedJob): JobSummary & Pick<JobDetail, 'effort' | 'usage'> {
+export function toSummary(observed: ObservedJob): JobSummary & Pick<JobDetail, 'effort' | 'usage' | 'cwd'> {
   const raw = observed.raw;
   const toolCalls = typeof raw['tool_calls'] === 'number' ? raw['tool_calls'] : null;
   const task = typeof raw['task'] === 'string' && raw['task'] !== '' ? raw['task'] : null;
@@ -131,6 +132,7 @@ export function toSummary(observed: ObservedJob): JobSummary & Pick<JobDetail, '
     unrestricted: raw['unrestricted'] === true,
     resumable: typeof raw['conversation'] === 'string' && raw['conversation'] !== '',
     mode: observed.mode,
+    cwd: typeof raw['cwd'] === 'string' ? raw['cwd'] : null,
     model: observed.model,
     ...(typeof raw['modelResolved'] === 'string' || raw['modelResolved'] === null ? { modelResolved: raw['modelResolved'] } : {}),
     effort: typeof raw['effort'] === 'string' ? raw['effort'] : null,

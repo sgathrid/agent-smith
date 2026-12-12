@@ -102,6 +102,7 @@ const STATUS_OUTPUT = open({
   ...jobFields,
   acceptance: ACCEPTANCE_OUTPUT,
   digest: DIGEST_OUTPUT,
+  cwd: typed(['string', 'null'], 'Worker directory (detailed); may differ from the repository holding its jobs.'),
   durationMs: typed(['number', 'null']),
   changedFileCount: typed('integer'), changedFiles: strings("Files changed across the worker's turns, or in that turn for a job ID (the first 20 when concise)."),
   reportPath: typed('string', 'Absolute path to the full report.'),

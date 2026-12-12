@@ -166,7 +166,7 @@ Always pass `--scope`. Without it, running inside a repository can update that r
 
 Agent Smith is a Claude Code plugin: a delegation skill, an MCP server that runs external provider CLIs, and an integrated terminal UI (native task list, live band, and `/forge`). Workers are external CLI processes, not Claude Code's built-in `Agent` sessions.
 
-When running parallel workers that edit code, give each worker its own git worktree so edits do not collide.
+For parallel edits, you or Claude can create Git worktrees and pass a different absolute `cwd` to each `spawn_job`. The parent repo keeps the worker history. `list_jobs(response_format: "detailed")` shows each worker's directory. Follow-ups and steers keep that directory; checks run there by default and `status(include_diff: true)` reads its current changes. Removing the directory leaves the history intact but prevents further messages. Agent Smith doesn't create, merge or delete worktrees.
 
 ## Develop Agent Smith
 
