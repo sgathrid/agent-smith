@@ -104,6 +104,7 @@ import type {
   TokenUsage,
   WorkerHandle,
 } from './types.ts';
+import { opencodeUsage } from './usage.ts';
 import type { ListModelsOptions, ModelCatalog, ModelInfo, SandboxInfo } from './types.ts';
 import { DEFAULT_DISCOVERY_TIMEOUT_MS, errMessage, runCapture } from './discovery.ts';
 import type { RunFn } from './discovery.ts';
@@ -758,6 +759,7 @@ export const opencodeProvider: Provider = {
   name: 'opencode',
   defaultUnrestricted: false,
 
+  accountUsage: () => opencodeUsage(opencodeBinary()),
   available: () => binaryAvailable(opencodeBinary()),
 
   describeSandbox: sandboxPlan,

@@ -25,7 +25,7 @@ import { EFFORTS, validateEnv, type Stage } from '../../../pipeline/types.ts';
 import { MODES, MODE_PRESETS, stageMode, isMode as isModeName } from '../../../forge/modes.ts';
 import { requireProvider, validateModelAndEffort } from '../../../forge/spawn-request.ts';
 import { assertClaudeAllowed, visibleAliases } from '../../../providers/claude-gate.ts';
-import { getCatalogs, probeProviders } from '../../../providers/catalog.ts';
+import { getAccountUsage, getCatalogs, probeProviders } from '../../../providers/catalog.ts';
 import { effectiveDefaultUnrestricted, findProvider, providerNames } from '../../../providers/registry.ts';
 import type { ModelCatalog } from '../../../providers/types.ts';
 import { loadModelConfig, resolveRequest, describeAliases } from '../../../providers/aliases.ts';
@@ -121,7 +121,13 @@ function assertTargetAllowed(provider: string, resolved: ReturnType<typeof resol
 
 const listCapabilitiesTool: Handler = async (ctx, args) => {
   const fmt = format(args);
-  return structured(await listCapabilities(ctx, boolean(args, 'refresh') ?? false, fmt, allowed(args, 'provider', PROVIDERS)), { compact: fmt === 'concise' });
+  const refresh = boolean(args, 'refresh') ?? false;
+  const usage = boolean(args, 'include_usage');
+  const result = await listCapabilities(ctx, refresh, fmt, allowed(args, 'provider', PROVIDERS));
+  if (usage) await Promise.all(result.providers.map(async p => {
+    if (p.available) Object.assign(p, { usage: await getAccountUsage(p.name, refresh) });
+  }));
+  return structured(result, { compact: fmt === 'concise' });
 };
 
 export function slimAck(ack: SpawnAck) {

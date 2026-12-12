@@ -1,3 +1,4 @@
+import { agyUsage } from './usage.ts';
 import {
   binaryAvailable,
   earlyVerdict,
@@ -701,6 +702,7 @@ export const agyProvider: Provider = {
   name: 'agy',
   defaultUnrestricted: true,
 
+  accountUsage: () => agyUsage(agyBinary()),
   available: () => binaryAvailable(agyBinary()),
 
   describeSandbox: sandboxPlan,

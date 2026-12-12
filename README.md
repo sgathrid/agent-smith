@@ -109,6 +109,18 @@ Claude can request `list_jobs(response_format: "performance", mode: "review", si
 
 Speed is the median for successful executions, including tool time. Output tokens per wall second **isn't generation speed**. Check verdicts cover only successful executions with a verdict. Token totals count reporting turns, including failures, and providers count differently. Samples may cover different tasks. Past throttling and credit errors don't tell you today's allowance, cost or reset time. The report doesn't route work or enforce provider exclusions.
 
+Check current limits separately:
+
+> Which plans still have included usage? Check Codex and OpenCode. Don't start workers, use paid credits or redeem resets.
+
+`list_capabilities(include_usage: true)` asks installed CLIs for account data. Add `provider: "codex"` to limit that check to one provider. Readings are timestamped and cached for 30 seconds in this server only; use `refresh: true` after switching accounts. No background usage checks, credential-file access by Agent Smith, or model requests are needed for these readings.
+
+- **Codex:** distinguishes API-key access from ChatGPT plans. Check `ordinaryUsageAllowed` separately from each limit window, credit balance and spending cap. A **reset credit** is not spendable balance. A missing permission is unknown even if a reset time has passed.
+- **OpenCode:** Go windows apply only to Go. Workspace USD budgets, when available, are spending caps, not included allowances. Other model routes can bill separately.
+- **agy:** reads recognized quota windows from `agy usage --json`. Some accounts report no summary. Unknown billing or quota does not mean free or exhausted.
+
+This is **advisory**, not a spending lock. It describes the CLI account at lookup time, not what a specific worker will cost. Agent Smith never redeems resets. Launching or continuing workers can still consume paid credits under the provider's settings. For a hard cap, use provider spending controls.
+
 ## Configuration
 
 ### Agent Smith

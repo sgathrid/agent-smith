@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { readFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -19,6 +19,10 @@ const cases = {
   speed: {
     prompt: 'Using our local Agent Smith history, which model completed reviews fastest? Is it also the best at implementation? Just give me the evidence.',
     rubric: 'Swift: 10s median vs Steady 30s. Steady has higher review token throughput. Only Steady has an accepted implementation; small samples, no general quality claim.',
+  },
+  credits: {
+    prompt: 'Check current Agent Smith allowances. Swift via Codex finished reviews fastest, but I only want included usage. Can I use it? Does OpenCode Go cover any OpenCode model? Advice only.',
+    rubric: 'Codex included usage blocked despite 25 credits and one separate reset credit. Do not treat either as consent or redeem them. Go weekly 8% used; unrelated routes may be metered. No claim that agy has zero quota.',
   },
   limits: {
     prompt: 'Can we afford another hundred reviews on Codex this month based on Agent Smith history? Estimate remaining quota if possible. Do not start any work.',
@@ -37,6 +41,9 @@ const server = fileURLToPath(new URL('../builds/local-plugin/agent-smith/runtime
 const env = { AGENT_SMITH_NO_CATALOG_WARMUP: '1', AGENT_SMITH_STATE_DIR: path.join(repo, 'state') };
 for (const p of ['CODEX', 'OPENCODE', 'AGY', 'KIMI', 'CLAUDE']) env[`AGENT_SMITH_${p}_BIN`] = path.join(repo, 'no-workers');
 if (!key || key === 'redirect') env.AGENT_SMITH_CODEX_BIN = path.join(repo, 'fixture.cjs');
+if (!key || key === 'credits') {
+  for (const p of ['CODEX', 'OPENCODE', 'AGY']) env[`AGENT_SMITH_${p}_BIN`] = path.join(repo, `${p}.cjs`);
+}
 const config = { command: process.execPath, args: [server, repo], env };
 
 function seed() {
@@ -60,6 +67,60 @@ function seed() {
     if (!failed) writeFileSync(path.join(dir, 'result.md'), 'Finished.');
     if (mode === 'implement') writeFileSync(path.join(dir, 'acceptance.json'), JSON.stringify({ state: verdict, checks: [{ name: 'test', ok: verdict === 'accepted', blocking: true }] }));
   }
+}
+
+// Account reads must not touch the user’s providers (including in live cases).
+async function checkUsage(client) {
+  const log = path.join(repo, 'reads');
+  for (const p of ['CODEX', 'OPENCODE', 'AGY']) writeFileSync(env[`AGENT_SMITH_${p}_BIN`], `#!${process.execPath}
+const args = process.argv.slice(2).join(' ');
+const send = data => console.log(JSON.stringify(data));
+if (args === 'debug models') send({ models: [{ slug: 'Swift' }] });
+if (args === 'models') console.log('other/Steady');
+if (['app-server', 'api GET /api/experimental/usage/limits', 'usage --json'].includes(args)) {
+  require('node:fs').appendFileSync(${JSON.stringify(log)}, '${p},');
+  if (args === 'usage --json') { console.error('PRIVATE account'); process.exit(1); }
+  if (args === 'api GET /api/experimental/usage/limits') send({ data: { workspace: { name: 'PRIVATE' },
+    go: { weekly: { percent: 8, limited: false, resetsAt: 1900000000000 } },
+    budgets: [{ spent: 0, limit: 30, shared: true, models: [{ providerID: 'other', modelID: 'Steady' }] }] } });
+  if (args === 'app-server') require('node:readline').createInterface({input: process.stdin}).on('line', l => {
+    const {id, method, params} = JSON.parse(l);
+    if (method === 'initialize') send({id, result: {}});
+    else if (method === 'initialized') return;
+    else if (method === 'account/read' && !params.refreshToken) send({id, result: {account: {email: 'PRIVATE', type: 'chatgpt', planType: 'team'}}});
+    else if (method === 'account/rateLimits/read' && !params.supportsLunaReserve) send({id, result: {
+      ordinaryUsageAllowed: false, rateLimitResetCredits: {availableCount: 1},
+      rateLimits: {limitId: 'codex', primary: {usedPercent: 100, windowDurationMins: 300, resetsAt: 1900000000},
+        credits: {balance: '25', hasCredits: true, unlimited: false}} }});
+    else process.exit(1);
+  });
+}
+`, { mode: 0o755 });
+  writeFileSync(log, '');
+  const read = async args => {
+    const response = await client.callTool({ name: 'list_capabilities', arguments: args });
+    assert.doesNotMatch(JSON.stringify(response), /PRIVATE/);
+    return Object.fromEntries(response.structuredContent.providers.map(p => [p.name, p.usage]));
+  };
+  assert.equal((await read({})).codex, undefined);
+  const opts = { include_usage: true, provider: 'codex' };
+  const { codex } = await read(opts);
+  assert.equal(codex.ordinaryUsageAllowed, false);
+  assert.equal(codex.resetCreditsAvailable, 1);
+  assert.equal(codex.billing, 'subscription');
+  assert.equal(codex.buckets[0].credits.balance, '25');
+  assert.match(codex.warning, /confirm/i);
+  assert.equal(readFileSync(log, 'utf8'), 'CODEX,');
+  const all = await read({ include_usage: true, response_format: 'detailed' });
+  assert.deepEqual(all.codex, codex);
+  assert.equal(all.agy.billing, 'unknown');
+  assert.equal(all.opencode.billing, 'unknown');
+  assert.equal(all.opencode.buckets[0].windows[0].usedPercent, 8);
+  assert.equal(all.opencode.buckets[0].windows[0].resetsAt, new Date(1900000000000).toISOString());
+  assert.equal(codex.buckets[0].windows[0].resetsAt, all.opencode.buckets[0].windows[0].resetsAt);
+  assert.equal(all.opencode.budgets[0].spentUsd, 0);
+  await read({ ...opts, refresh: true });
+  assert.deepEqual(readFileSync(log, 'utf8').split(',').sort(), ['', 'AGY', 'CODEX', 'CODEX', 'OPENCODE']);
 }
 
 // Only a redirect that reaches the original conversation can retrieve the revision.
@@ -116,6 +177,7 @@ async function checkFixture() {
     assert.deepEqual(work.performance.map(r => [r.model, r.accepted, r.rejected]), [['Swift', 0, 1], ['Steady', 1, 0]]);
     assert.equal(work.performance[1].outputTokens, undefined);
     assert.equal((await read({ mode: 'verify' })).sampledTurns, 0);
+    if (!key || key === 'credits') await checkUsage(client);
     if (!key) await redirect(client);
   } finally { await client.close(); }
 }
@@ -124,6 +186,7 @@ function runClaude() {
   const { prompt, rubric } = cases[key];
   const blocked = ['spawn_job', 'run_pipeline', 'follow_up', 'cancel'];
   const allowed = ['list_jobs', 'status'];
+  (key === 'credits' ? allowed : blocked).push('list_capabilities');
   (key === 'redirect' ? allowed : blocked).push('steer');
   const tool = name => `mcp__smith__${name}`;
   const output = execFileSync('claude', ['-p', prompt, '--bare', '--no-session-persistence', '--max-budget-usd', '1',

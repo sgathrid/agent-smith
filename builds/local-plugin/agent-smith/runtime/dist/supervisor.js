@@ -1,4 +1,4 @@
-import {F as ForgeService}from'./chunk-service.js';import {s as startPipeline}from'./chunk-normalize.js';import'node:fs';import'node:child_process';import'node:url';import'node:timers/promises';import'node:path';import'node:crypto';import'node:fs/promises';import'node:os';import'node:readline';process.once('message', async (raw) => {
+import {F as ForgeService}from'./chunk-service.js';import {s as startPipeline}from'./chunk-normalize.js';import'node:fs';import'node:child_process';import'node:url';import'node:timers/promises';import'node:path';import'node:crypto';import'node:readline';import'node:os';import'node:fs/promises';process.once('message', async (raw) => {
     const payload = raw;
     let started = false;
     const disconnected = () => { if (!started)

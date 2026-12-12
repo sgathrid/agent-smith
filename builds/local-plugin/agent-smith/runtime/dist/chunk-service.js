@@ -293,6 +293,23 @@ async function getCatalogs(options = {}) {
     catch (e) {
         return [failed('*', errMessage(e))];
     }
+}
+const readings = new Map();
+async function getAccountUsage(name, refresh) {
+    const provider = lookup(name);
+    if (!provider?.accountUsage)
+        return { billing: 'unknown', warning: 'No account reader for this provider.' };
+    const hit = readings.get(name);
+    if (hit && (hit.expires === Infinity || (!refresh && hit.expires > clock())))
+        return hit.value;
+    const value = provider.accountUsage()
+        .then(data => ({ ...data, observedAt: new Date(clock()).toISOString() }))
+        .catch(() => ({ billing: 'unknown', warning: 'No account usage available from the CLI.' }));
+    const entry = { expires: Infinity, value };
+    readings.set(name, entry);
+    await value;
+    entry.expires = clock() + 30_000;
+    return value;
 }const DIRTY_FILES_CAP = 20;
 function workspaceLine(mode, cwd) {
     if (mode === 'review' || mode === 'moderate')
@@ -3340,4 +3357,4 @@ function describe(err) {
     if (err instanceof Error)
         return err.message;
     return String(err);
-}export{EFFORTS as E,ForgeService as F,MAX_WATCHED_FILES as M,allowedProviders as a,visibleCatalog as b,continuationModelAndEffort as c,assertClaudeAllowed as d,requireProvider as e,failedReason as f,getCatalogs as g,validateModelAndEffort as h,visibleAliases as i,launchPipeline as l,probeProviders as p,requireWorkingDirectory as r,validateEnv as v};
+}export{EFFORTS as E,ForgeService as F,MAX_WATCHED_FILES as M,allowedProviders as a,visibleCatalog as b,continuationModelAndEffort as c,assertClaudeAllowed as d,getAccountUsage as e,failedReason as f,getCatalogs as g,requireProvider as h,validateModelAndEffort as i,visibleAliases as j,launchPipeline as l,probeProviders as p,requireWorkingDirectory as r,validateEnv as v};
