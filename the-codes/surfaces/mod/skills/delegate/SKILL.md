@@ -1,6 +1,6 @@
 ---
 name: delegate
-description: Delegate a task to a named external Codex, OpenCode, agy or Kimi harness worker using Agent Smith, brief it with context, workspace and acceptance checks, and verify what it reports. Use when asked for an external worker, another model's view, or a follow-up to an earlier worker.
+description: Delegate to Codex, OpenCode, agy or Kimi for external work, another model’s view, or a follow-up with an existing worker.
 ---
 
 Agent Smith delegates work to trusted external coding agents on the user's machine through this
@@ -49,7 +49,7 @@ denied, ask the user before retrying with `unrestricted: true` (it is honoured w
 `spawn_job` returns at once and the worker runs in the background. You get a message when it
 ends, so don't poll or start your own monitor. A subagent doesn't get that message (it goes
 to the main conversation), and neither does a headless session; either one calls `status`
-with `wait_ms` until the job settles.
+or `pipeline_status` with `wait_ms` until the job or run settles.
 
 ## Talking to a worker
 

@@ -54,6 +54,22 @@ async function capture(run: () => Promise<number>): Promise<{ code: number; out:
 
 const captureMain = (argv: string[]) => capture(() => main(argv));
 
+test('CLI rejects an ambiguous pipeline role before dispatch', async () => {
+  const repo = mkdtempSync(path.join(tmpdir(), 'smith-role-'));
+  try {
+    const spec = path.join(repo, 'audit.yaml');
+    writeFileSync(spec, `name: audit
+stages:
+  - name: security-review
+    provider: codex
+`);
+    const { code, err } = await captureMain(['run', spec, '--repo', repo]);
+    assert.notEqual(code, 0);
+    assert.match(err, /security-review.*needs a role: .*review/);
+    assert.equal(existsSync(path.join(repo, '.agent-smith', 'pipelines')), false);
+  } finally { rmSync(repo, { recursive: true, force: true }); }
+});
+
 test('CLI run uses the canonical forge, records a pipeline, and resumes a named worker', async () => {
   const repo = mkdtempSync(path.join(tmpdir(), 'agent-smith-cli-'));
   const workerCwd = path.join(repo, 'worktree');

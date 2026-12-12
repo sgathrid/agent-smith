@@ -95,6 +95,8 @@ export interface Stage {
   readonly role?: StageRole | undefined;
   /** The instruction handed to the worker. */
   readonly prompt?: string | undefined;
+  /** The caller's objective, independent of this stage's instructions and any upstream interpretation. */
+  readonly originalTask?: string | undefined;
   /** Why the work matters and who it is for. Shown to the worker in its brief (forge/brief.ts). */
   readonly context?: string | undefined;
   /**

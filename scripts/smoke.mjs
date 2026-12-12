@@ -147,9 +147,9 @@ try {
   });
   await record('implement, review, then the implementer fixes from the review', async () => {
     const result = await data(await client.callTool({ name: 'run_pipeline', arguments: { spec: { name: 'smoke fix loop', workDir: repo, stages: [
-      { name: 'build', provider: 'agy', prompt: 'Implement the fixture and write the requested artifact', model: 'smoke-fixture' },
+      { name: 'build', role: 'implement', provider: 'agy', prompt: 'Implement the fixture and write the requested artifact', model: 'smoke-fixture' },
       { name: 'review', provider: 'codex', prompt: 'Review the build', model: 'smoke-fixture', dependsOn: ['build'] },
-      { name: 'fix', continues: 'build', prompt: 'Fix what the review found', model: 'smoke-fixture', dependsOn: ['review'], checks: [{ name: 'executable-check', command: 'node -e "process.exit(0)"', blocking: true }] },
+      { name: 'fix', role: 'implement', continues: 'build', prompt: 'Fix what the review found', model: 'smoke-fixture', dependsOn: ['review'], checks: [{ name: 'executable-check', command: 'node -e "process.exit(0)"', blocking: true }] },
     ] } } }));
     const done = await waitStatus('pipeline_status', 'runId', result.runId, 120_000);
     if (done.status !== 'passed') throw new Error(`Fix loop ended ${done.status}: ${JSON.stringify(done.stageResults)}`);
@@ -180,8 +180,8 @@ try {
     const run = async (name, concurrency, waitMs) => {
       const tag = `${concurrency}-${Date.now()}`;
       const started = await data(await client.callTool({ name: 'run_pipeline', arguments: { spec: { name, workDir: repo, concurrency, stages: [
-        { name: 'agy-worker', provider: 'agy', prompt: `SMOKE_BARRIER:${tag}:${waitMs} independent fixture A`, model: 'smoke-fixture' },
-        { name: 'codex-worker', provider: 'codex', prompt: `SMOKE_BARRIER:${tag}:${waitMs} independent fixture B`, model: 'smoke-fixture' },
+        { name: 'agy-worker', role: 'implement', provider: 'agy', prompt: `SMOKE_BARRIER:${tag}:${waitMs} independent fixture A`, model: 'smoke-fixture' },
+        { name: 'codex-worker', role: 'implement', provider: 'codex', prompt: `SMOKE_BARRIER:${tag}:${waitMs} independent fixture B`, model: 'smoke-fixture' },
       ] } } }));
       if (waitMs === 0) {
         const end = Date.now() + scaled(60_000);

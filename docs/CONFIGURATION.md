@@ -69,7 +69,7 @@ Only variables the code reads.
 | `AGENT_SMITH_STATE_DIR` | `providers/ndjson.ts` | `~/.agent-smith/state` | Provider state root used only when a spawn gives no `stateDir`. The forge always passes the job directory, so MCP/CLI jobs do not use it. |
 | `AGENT_SMITH_TASKS` | `surfaces/channel/src/mcp.ts` | unset (`0`) | `1` advertises `extensions['io.modelcontextprotocol/tasks']` on modern (`2026-07-28`) connections and registers `tasks/get`, `tasks/update` and `tasks/cancel`, returning `resultType: 'task'` for `spawn_job`/`follow_up` requests that advertise client Tasks support. |
 | `AGENT_SMITH_NO_CATALOG_WARMUP` | `surfaces/channel/src/server.ts` | unset | `1` skips the background model discovery the MCP server starts at launch. The first spawn that names a model then waits up to `CATALOG_COLD_WAIT_MS` for a cold catalog, unless a fresh `.agent-smith/catalogs/<provider>.json` already holds it. |
-| `AGENT_SMITH_CONFIRM_UNRESTRICTED` | `surfaces/channel/src/tools.ts` | unset | `1` makes `spawn_job`/`follow_up`/`run_pipeline` ask the user to confirm an explicit `unrestricted: true` for codex, claude or opencode (or warn when the client cannot prompt). Unset or any other value honours `unrestricted: true` without a prompt or warning. |
+| `AGENT_SMITH_CONFIRM_UNRESTRICTED` | `surfaces/channel/src/tools.ts` | unset | `1` makes `spawn_job`/`follow_up`/`run_pipeline` ask the user to confirm an explicit `unrestricted: true` for codex, claude or opencode (or decline when the client cannot prompt). Unset or any other value honours `unrestricted: true` without a prompt or warning. |
 | `HOME`, `PATH` | `discovery.ts`, `ndjson.ts` | process env | `HOME` roots the default config dirs; `PATH` is probed for provider binaries (cached per binary+PATH). |
 
 Repo selection: the MCP server takes a positional repo path, else its process cwd.
@@ -118,7 +118,7 @@ not the Kimi CLI.
 |---|---|---|
 | `DEFAULT_TIMEOUT_MS` | 2 700 000 (45 min); applies when `timeoutMs` is absent, 0 or non-finite | `forge/format.ts` |
 | `MIN_TIMEOUT_MS` / `MAX_TIMEOUT_MS` | 1 000 / 21 600 000 (6 h); `clampTimeout` | `forge/service.ts` |
-| `wait_ms` (status) | 1 to `MAX_WAIT_MS` = 60 000; wakes on job-directory file events (500 ms fallback) | `tools.ts` |
+| `wait_ms` (status, pipeline_status) | 1 to `MAX_WAIT_MS` = 60 000; wakes on job or pipeline directory events (500 ms fallback) | `tools.ts` |
 | `CATALOG_TTL_MS` | 300 000 (5 min), per provider, in-process | `providers/catalog.ts` |
 | Discovery timeout | 10 000 per provider (+1 000 guard) | `catalog.ts` |
 | `CATALOG_COLD_WAIT_MS` / `CATALOG_WAIT_MS` | 5 000 until a catalog lookup has completed in the process (warm-up or a spawn), then 2 000; spawn-time catalog race. A supervisor's lookup is instant while the disk catalog cache (`CATALOG_TTL_MS` 5 min) is fresh | `service.ts`, `providers/catalog.ts` |
@@ -166,7 +166,7 @@ includes `io.modelcontextprotocol/tasks`, `spawn_job` and `follow_up` return a p
 (`resultType: 'task'`, 24 h `ttlMs`) backed by `<repo>/.agent-smith/tasks/` and served via `tasks/get`,
 `tasks/update` and `tasks/cancel`.
 
-Confirming `unrestricted`: by default (`AGENT_SMITH_CONFIRM_UNRESTRICTED` unset or not `1`), an explicit `unrestricted: true` is honoured without a confirmation prompt or warning. When `AGENT_SMITH_CONFIRM_UNRESTRICTED=1`, an explicit `unrestricted: true` on `spawn_job`, `follow_up` or `run_pipeline` for providers without `defaultUnrestricted` (codex, claude, opencode) asks the user first via MCP form elicitation ("Allow codex worker "Ada" to run without approval prompts in <cwd>? It will be able to run any command."; `run_pipeline` asks once per run, naming the stage or stages). Accept launches; decline, cancel or no answer within 10 minutes returns `isError` (`The user declined unrestricted access; rerun without unrestricted, or ask the user.`) and launches nothing. A client without form elicitation gets the launch with an ack warning (`unrestricted not confirmed: this client cannot prompt the user.`). Never asked for providers with `defaultUnrestricted` (agy, kimi), for `unrestricted: false` or absent, or for a setting `follow_up` inherits.
+Confirming `unrestricted`: by default (`AGENT_SMITH_CONFIRM_UNRESTRICTED` unset or not `1`), an explicit `unrestricted: true` is honoured without a confirmation prompt or warning. When `AGENT_SMITH_CONFIRM_UNRESTRICTED=1`, an explicit `unrestricted: true` on `spawn_job`, `follow_up` or `run_pipeline` for providers without `defaultUnrestricted` (codex, claude, opencode) asks the user first via MCP form elicitation ("Allow codex worker "Ada" to run without approval prompts in <cwd>? It will be able to run any command."; `run_pipeline` asks once per run, naming the stage or stages). Accept launches; decline, cancel or no answer within 10 minutes returns `isError` (`The user declined unrestricted access; rerun without unrestricted, or ask the user.`) and launches nothing. Clients without form elicitation also get `isError` and launch nothing. Never asked for providers with `defaultUnrestricted` (agy, kimi), for `unrestricted: false` or absent, or for a setting `follow_up` inherits.
 
 ### `list_capabilities` (read-only, structured)
 Params: `refresh` boolean (default false; bypass the catalog cache), `provider` (only that
@@ -330,7 +330,11 @@ Params: `spec` object (unknown fields rejected): `name` (required), `task` (requ
 `stages[]`. Stage fields: `name`, `provider` (required unless `continues` is set); `agentName`, `workerId`,
 `conversation`, `continues` (see below), `model`, `effort`, `prompt`, `context` (as `spawn_job`), `title`, `role`, `dependsOn[]`, `workDir`,
 `resultPath`, `timeoutMs`, `routingPinned`, `checks[]` (same shape as `spawn_job`), `env` (as
-`spawn_job`; names only on disk), `consumes[{stage,path,label?}]`. Without `stages`: implement -> review -> moderate; each stage's provider follows the `spawn_job` rule (role default, else the only installed provider, else `provider is required`). Result: `{runId, repo, stages}` (not structured).
+`spawn_job`; names only on disk), `consumes[{stage,path,label?}]`. Without `stages`: implement -> review -> moderate; each stage's provider follows the `spawn_job` rule (role default, else the only installed provider, else `provider is required`). Result: `{runId, repo, stages}` with each stage’s effective role and provider.
+
+`task` reaches every stage alongside its own `prompt`. In MCP and CLI pipelines, `role`
+selects the brief and requested permissions. It defaults to the stage name if that is
+`implement`, `review`, `moderate` or `verify`. For any other name, set `role` explicitly.
 
 #### Fixing from a review: `continues`
 `continues: "<stage>"` makes a stage resume an earlier stage's worker instead of starting a
@@ -341,11 +345,13 @@ depends on a review receives the review findings.
 
 ```yaml
 - name: build
+  role: implement
   provider: agy
 - name: review
   provider: codex
   dependsOn: [build]
 - name: fix
+  role: implement
   continues: build           # agy, build's conversation and worker
   dependsOn: [review]
   checks: [{ name: unit, command: npm test }]
@@ -359,7 +365,7 @@ fix2`, with `fix2` continuing `fix1` or `build`. `checks` on the fix stage gate 
 as on any stage. A complete example is in `the-codes/cli/pipeline.example.yaml`.
 
 ### `pipeline_status` (read-only)
-Params: `runId` (required), `response_format` `concise|detailed` (default `concise`). Detailed result:
+Params: `runId` (required), optional `wait_ms` (1–60,000; wait for completion or return current state), `response_format` `concise|detailed` (default `concise`). Detailed result:
 the full `PipelineRecord` (`runId, pipeline, status running|passed|partial|failed, startedAt, finishedAt,
 stageResults{stage -> status, acceptance passed|failed|unchecked, jobId, observations, ...}, error?`).
 Concise result: `runId, pipeline, status, startedAt, finishedAt, durationMs, error?` and per stage

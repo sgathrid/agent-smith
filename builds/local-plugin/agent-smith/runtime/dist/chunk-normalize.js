@@ -8128,6 +8128,13 @@ const STAGE_PROMPTS = Object.freeze({
 });
 function isMode(value) {
     return MODES.includes(value);
+}
+/** A display name is not permission to edit. Only built-in names imply a mode. */
+function stageMode(stage) {
+    const role = stage.role ?? stage.name;
+    if (isMode(role))
+        return role;
+    throw new Error(`stage '${stage.name}' needs a role: ${MODES.join(', ')}.`);
 }/**
  * verify/runner.ts — run checks against the working tree, return a boolean.
  *
@@ -9178,7 +9185,9 @@ function buildStagePrompt(args) {
     // which write is allowed instead of leaving the two instructions to collide.
     const mode = args.stage.role ?? args.stage.name;
     const readOnly = isMode(mode) && MODE_PRESETS[mode].readOnly;
-    parts.push(`SOURCE WORKSPACE: ${args.workDir}`, (readOnly ? 'Search and run commands' : 'Search, run commands and make any code changes') +
+    if (args.stage.originalTask)
+        parts.push('ORIGINAL TASK:', args.stage.originalTask, '', `YOUR STAGE: ${mode}`);
+    parts.push(`SOURCE WORKSPACE: ${args.workDir}`, (mode === 'implement' ? 'Search, run commands and make any code changes' : 'Search and run commands') +
         ' in the source workspace. The output artifact directory is only for stage handoff files.', '', args.stage.prompt ?? `Carry out the '${args.stage.name}' stage and write your findings to result.md.`);
     if (args.inputs.length > 0) {
         parts.push('', 'INPUTS FROM UPSTREAM STAGES (the artefacts themselves, not summaries of them):');
@@ -10196,4 +10205,4 @@ function asUsage(v) {
 /** Normalize a raw agent-smith job snapshot. */
 function normalize(raw) {
     return smithNormalizer(raw);
-}export{fileSig as $,AgentSmithReader as A,probeAvailability as B,writeJsonAtomic as C,DEFAULT_TIMEOUT_MS as D,writeAtomic as E,FILES as F,SCHEMA_VERSION as G,validOwnerPid as H,reportFor as I,cwdFacts as J,normalizeDenials as K,deriveOrphan as L,MODES as M,deriveStatus as N,failureFields as O,PROVIDERS as P,writeAcceptance as Q,REASONS as R,STAGE_PROMPTS as S,createMarker as T,withoutAnswer as U,jobsDir as V,WORKERS_DIR as W,parseWorkerIndex as X,getProvider as Y,normalizeContinuationKind as Z,reasonFromText as _,MODE_PRESETS as a,JobWriter as a0,effectiveUnrestricted as a1,newJobId$1 as a2,newWorkerId as a3,markAcceptancePending as a4,humanDuration as a5,pipeEvents as a6,checksAbortRequested as a7,verdictBlock as a8,runAcceptance as a9,senderOf as aa,taskTitle as ab,markAcceptanceSuperseded as ac,pickHead as ad,compareTurnPriority as ae,computeStaleReads as af,SMITH_PAYLOAD as ag,isForgeStatus as ah,noticeReason as ai,readJsonSafe as aj,pipelineRecordPath as ak,summarizeNoticeChecks as al,workerIndexPath as am,newestTeamEventAt as an,toolLabel as ao,waitingOnSummary as ap,SWARM_WAIT as aq,checksReason as ar,inheritContinuedProviders as b,classify as c,jobDir as d,jobFile as e,failedCheckMap as f,readAcceptance as g,hasTeam as h,isTerminalStatus as i,jobSummary as j,cancelPipeline as k,isWorkerIdle as l,missingPipelineError as m,findProvider as n,effectiveDefaultUnrestricted as o,providerNames as p,isMode as q,readPipeline as r,startPipeline as s,teamCounts as t,isTerminalForgeStatus as u,validateSpec as v,readManifest as w,ownerAlive as x,normalize as y,errMessage as z};
+}export{normalizeContinuationKind as $,AgentSmithReader as A,normalize as B,errMessage as C,DEFAULT_TIMEOUT_MS as D,probeAvailability as E,FILES as F,writeJsonAtomic as G,writeAtomic as H,SCHEMA_VERSION as I,validOwnerPid as J,reportFor as K,cwdFacts as L,MODES as M,normalizeDenials as N,deriveOrphan as O,PROVIDERS as P,deriveStatus as Q,failureFields as R,STAGE_PROMPTS as S,REASONS as T,writeAcceptance as U,createMarker as V,withoutAnswer as W,WORKERS_DIR as X,jobsDir as Y,parseWorkerIndex as Z,getProvider as _,MODE_PRESETS as a,reasonFromText as a0,fileSig as a1,JobWriter as a2,effectiveUnrestricted as a3,newJobId$1 as a4,newWorkerId as a5,markAcceptancePending as a6,humanDuration as a7,pipeEvents as a8,checksAbortRequested as a9,verdictBlock as aa,runAcceptance as ab,senderOf as ac,taskTitle as ad,markAcceptanceSuperseded as ae,pickHead as af,compareTurnPriority as ag,computeStaleReads as ah,SMITH_PAYLOAD as ai,isForgeStatus as aj,noticeReason as ak,readJsonSafe as al,summarizeNoticeChecks as am,workerIndexPath as an,newestTeamEventAt as ao,toolLabel as ap,waitingOnSummary as aq,SWARM_WAIT as ar,checksReason as as,inheritContinuedProviders as b,classify as c,stageMode as d,jobDir as e,failedCheckMap as f,jobFile as g,hasTeam as h,isTerminalStatus as i,jobSummary as j,readAcceptance as k,cancelPipeline as l,missingPipelineError as m,pipelineRecordPath as n,isWorkerIdle as o,providerNames as p,findProvider as q,readPipeline as r,startPipeline as s,teamCounts as t,effectiveDefaultUnrestricted as u,validateSpec as v,isMode as w,isTerminalForgeStatus as x,readManifest as y,ownerAlive as z};

@@ -497,7 +497,7 @@ Claude                MCP server (dist/server.js)      Claude Code hooks        
   `agentId`) retires its notice, as does a `cancel` that returns `settled: true`.
   The mod declines a launch (calls `next`) in legacy mode, after a read error, or when the ack's
   repo is not the one it polls. In an interactive session it also refuses a main-loop
-  `status` with `wait_ms` for a worker it will still announce (live, notice not yet
+  `status` or `pipeline_status` with `wait_ms` for work it will still announce (live, notice not yet
   retired, no read error); subagents, headless runs and other workers still wait. Notices fire **once per worker idle transition**
   (`isWorkerIdle` on the head in `mod/hooks/turns.ts`), covering all turns completed since
   the last notice (e.g. `turns 1–2`); two queued follow-ups produce one notice.
@@ -545,7 +545,7 @@ Claude                MCP server (dist/server.js)      Claude Code hooks        
   `_meta['io.agent-smith/task-result']: true` on the terminal result so `notice.ts` (`parseLaunch`)
   never double-announces a Tasks-managed job.
 - **Subagents and headless sessions**: they receive no announcement. The server instructions tell them to call
-  `status` with `wait_ms` until the job settles. The standalone `monitor.js --job <id>|--run <id> --cwd <repo>` CLI
+  `status` or `pipeline_status` with `wait_ms` until the job or run settles. The standalone `monitor.js --job <id>|--run <id> --cwd <repo>` CLI
   still exists for a human or script; acks no longer mention it.
 - **Why the always-on monitor was removed**: a `when: always` monitor polled every job dir
   every 5 s for the whole session and appeared in Claude's exit dialog. The hook is scoped
@@ -561,7 +561,7 @@ Every tool answers fast so the MCP server and the session are never blocked by a
 long-running job: `spawn_job`/`follow_up`/`steer`/`run_pipeline` return once the anchor or queue entry is on disk
 (`run_pipeline` persists the run record first); discovery runs in the background at server
 start, on `list_capabilities`, or when a model/effort is named, bounded on the spawn path to 5 s
-before any catalog has been seen and 2 s after; harness defaults are file reads, not CLI calls. The intentional waits are `status wait_ms` (1-60 000 ms, waking on job-directory file events with a 500 ms fallback),
+before any catalog has been seen and 2 s after; harness defaults are file reads, not CLI calls. The intentional waits are `status` and `pipeline_status` with `wait_ms` (1-60 000 ms, waking on job or pipeline-directory file events with a 500 ms fallback),
 meant for when the hook is unavailable, and an unrestricted confirmation, which waits on the
 user (up to 10 minutes) before anything launches.
 
@@ -570,8 +570,7 @@ user (up to 10 minutes) before anything launches.
 - When `AGENT_SMITH_CONFIRM_UNRESTRICTED=1`, an explicit `unrestricted: true` for providers without `defaultUnrestricted` (codex, claude, opencode) on `spawn_job`, `follow_up` or `run_pipeline` (asked once per run, naming the stages) is
   confirmed with the user through MCP form elicitation before launch (`tools.ts`
   `confirmUnrestricted`; the server handle reaches `callTool` as `HandlerContext.server`). It
-  fails closed: decline, cancel or no answer returns `isError`. Clients without form elicitation
-  launch with an ack warning (`unrestricted not confirmed: this client cannot prompt the user.`); when `AGENT_SMITH_CONFIRM_UNRESTRICTED` is unset or not `1`, `unrestricted: true` is honoured without a prompt or warning.
+  fails closed: decline, cancel, no answer or no form elicitation returns `isError` and launches nothing. When `AGENT_SMITH_CONFIRM_UNRESTRICTED` is unset or not `1`, `unrestricted: true` is honoured without a prompt or warning.
 - `unrestricted` comes from each provider's `defaultUnrestricted` property: false for providers that can prompt, `true` for agy (with
   an env opt-out), and `'always'` for kimi because its print mode force-sets auto, so it cannot
   be restricted. `job.json` records the effective posture, not a request that had no effect;

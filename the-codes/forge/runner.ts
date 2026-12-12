@@ -234,9 +234,10 @@ export function buildStagePrompt(args: {
   // which write is allowed instead of leaving the two instructions to collide.
   const mode = args.stage.role ?? args.stage.name;
   const readOnly = isMode(mode) && MODE_PRESETS[mode].readOnly;
+  if (args.stage.originalTask) parts.push('ORIGINAL TASK:', args.stage.originalTask, '', `YOUR STAGE: ${mode}`);
   parts.push(
     `SOURCE WORKSPACE: ${args.workDir}`,
-    (readOnly ? 'Search and run commands' : 'Search, run commands and make any code changes') +
+    (mode === 'implement' ? 'Search, run commands and make any code changes' : 'Search and run commands') +
       ' in the source workspace. The output artifact directory is only for stage handoff files.',
     '',
     args.stage.prompt ?? `Carry out the '${args.stage.name}' stage and write your findings to result.md.`,

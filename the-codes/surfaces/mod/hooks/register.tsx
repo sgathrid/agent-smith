@@ -295,6 +295,13 @@ async function holdAndCommitNotices(
     });
 }
 
+async function readRun($: EngineInterface, repo: string, id: string): Promise<RunRecord | null> {
+  const file = `${repo.replace(/\/+$/, '')}/.agent-smith/pipelines/${runFileName(id)}`;
+  try {
+    return await $.fs.exists(file) ? asRunRecord(JSON.parse(await $.fs.read(file))) : null;
+  } catch { return null; }
+}
+
 async function announce($: EngineInterface, repo: string, jobs: readonly RadarJob[], at: number): Promise<void> {
   if (inMainTurn || announcing || submittingNotice) return;
   announcing = true;
@@ -304,11 +311,8 @@ async function announce($: EngineInterface, repo: string, jobs: readonly RadarJo
     const runs = new Map<string, RunRecord>();
     for (const o of owned) {
       if (o.kind !== 'run') continue;
-      const file = `${repo.replace(/\/+$/, '')}/.agent-smith/pipelines/${runFileName(o.id)}`;
-      try {
-        const run = await $.fs.exists(file) ? asRunRecord(JSON.parse(await $.fs.read(file))) : null;
-        if (run) runs.set(o.id, run);
-      } catch {}
+      const run = await readRun($, repo, o.id);
+      if (run) runs.set(o.id, run);
     }
     const result = due(owned, jobs, runs, at);
     if (result.notices.length === 0 && !ownedDiffers(owned, result.owned)) return;
@@ -483,11 +487,19 @@ function registerBand(on: Parameters<Register>[0]): void {
 
   on('tool.call', { tool: STATUS_TOOL }, async ($, e, next) => {
     if (isMainLoopCall(e, next)) setMainTurn(true);
-    if (
-      interactive && e.agentId === undefined && typeof e.tool === 'string' && e.tool.endsWith('__status') && e.wait_ms !== undefined && typeof e.id === 'string' &&
-      await read($, readError) === null && refusesStatusWait(await read($, notices), await read($, bandJobs), e.id)
-    ) {
-      return { deny: `${e.id} will be announced when it finishes. Call status without wait_ms to check it now.` };
+    if (interactive && e.agentId === undefined && e.wait_ms !== undefined && await read($, readError) === null) {
+      const owned = await read($, notices);
+      if (String(e.tool).endsWith('__pipeline_status')) {
+        const id = e.runId;
+        if (typeof id === 'string' && owned.some(o => o.kind === 'run' && o.id === id)) {
+          const { repo } = await read($, bandConfig);
+          if ((await readRun($, repo, id))?.status === 'running') {
+            return { deny: `${id} will be announced when it finishes. Call pipeline_status without wait_ms to check it now.` };
+          }
+        }
+      } else if (typeof e.id === 'string' && refusesStatusWait(owned, await read($, bandJobs), e.id)) {
+        return { deny: `${e.id} will be announced when it finishes. Call status without wait_ms to check it now.` };
+      }
     }
     const r = await next(e) as { result?: unknown; text?: unknown; deny?: string; isError?: boolean } | undefined;
     if (r && r.deny === undefined && r.isError !== true && e.agentId === undefined) {
